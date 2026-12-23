@@ -78,7 +78,7 @@ object RootController {
         }
         val all = runSu("ip route show")
         for (line in all.lines()) {
-            if (line.startsWith("default via ") && !line.contains("rmnet") && !line.contains("ccmni")) {
+            if (line.startsWith("default via ") && line.contains("dev $iface")) {
                 return line.removePrefix("default via ").substringBefore(" ").trim()
             }
         }
@@ -103,7 +103,7 @@ object RootController {
     fun scanSubnetWithPing(iface: String) {
         val prefix = getInterfaceSubnetPrefix(iface)
         if (prefix.isBlank()) return
-        val cmd = "i=1; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 $prefix.${'$'}i >/dev/null 2>&1 & i=${'$'}((i+1)); done; wait"
+        val cmd = "i=1; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 -I $iface $prefix.${'$'}i >/dev/null 2>&1 & i=${'$'}((i+1)); done; wait"
         runSu(cmd)
         try {
             for (host in listOf(1, 2, 100, 101, 102, 103, 104, 105)) {
@@ -276,10 +276,13 @@ object RootController {
         return "Unknown Device"
     }
 
+    // Strict interface isolation: only return devices belonging to the requested iface (Hotspot OR Wi-Fi)
     fun getConnectedDevices(iface: String, doPingScan: Boolean = true): List<ConnectedDevice> {
         if (doPingScan) {
             scanSubnetWithPing(iface)
         }
+        val isHotspotIface = iface != "wlan0" && !iface.equals("eth0", ignoreCase = true)
+        val subnetPrefix = getInterfaceSubnetPrefix(iface)
         val gatewayIp = getGatewayIp(iface)
         val seen = mutableSetOf<String>()
         val namesByIp = mutableMapOf<String, String>()
@@ -289,6 +292,12 @@ object RootController {
             val cleanIp = ip.trim()
             val cleanMac = mac.trim().uppercase()
             val cleanName = hostname.trim()
+
+            // Strict subnet guard: ignore IPs from the other interface's subnet
+            if (subnetPrefix.isNotBlank() && !cleanIp.startsWith("$subnetPrefix.")) {
+                return
+            }
+
             if (cleanName.isNotBlank() && cleanName != "*" && !cleanName.equals("unknown", ignoreCase = true)) {
                 namesByIp[cleanIp] = cleanName
             }
@@ -303,28 +312,29 @@ object RootController {
             }
         }
 
-        // Source 1: Common Android hotspot DHCP leases files (best source for real hostnames)
-        val leaseFiles = listOf(
-            "/data/misc/dhcp/dnsmasq.leases",
-            "/data/misc/dhcp/dnsmasq.leases.old",
-            "/data/vendor/var/run/hostapd.leases",
-            "/data/misc/apexdata/com.android.tethering/misc/dhcp/dnsmasq.leases"
-        )
-        for (path in leaseFiles) {
-            val leaseOut = runSu("cat $path 2>/dev/null")
-            for (line in leaseOut.lines()) {
-                val parts = line.trim().split(Regex("\\s+"))
-                if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
-                    val host = parts.getOrNull(3) ?: ""
-                    addDevice(parts[2], parts[1], host)
+        // Source 1: DHCP leases files ONLY for Hotspot tab (prevents hotspot devices leaking into Wi-Fi tab)
+        if (isHotspotIface) {
+            val leaseFiles = listOf(
+                "/data/misc/dhcp/dnsmasq.leases",
+                "/data/misc/dhcp/dnsmasq.leases.old",
+                "/data/vendor/var/run/hostapd.leases",
+                "/data/misc/apexdata/com.android.tethering/misc/dhcp/dnsmasq.leases"
+            )
+            for (path in leaseFiles) {
+                val leaseOut = runSu("cat $path 2>/dev/null")
+                for (line in leaseOut.lines()) {
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
+                        val host = parts.getOrNull(3) ?: ""
+                        addDevice(parts[2], parts[1], host)
+                    }
                 }
             }
         }
 
-        // Source 2: ip neigh show (specific interface + all interfaces)
+        // Source 2: Strict interface-only ip neigh show dev $iface
         val neighIface = runSu("ip neigh show dev $iface")
-        val neighAll = if (neighIface.isBlank()) runSu("ip neigh show") else "$neighIface\n${runSu("ip neigh show")}"
-        for (line in neighAll.lines()) {
+        for (line in neighIface.lines()) {
             if (line.contains("lladdr") && !line.contains("FAILED") && !line.contains("INCOMPLETE")) {
                 val parts = line.trim().split(Regex("\\s+"))
                 val ip = parts.getOrNull(0) ?: continue
@@ -334,12 +344,15 @@ object RootController {
             }
         }
 
-        // Source 3: /proc/net/arp
+        // Source 3: /proc/net/arp strictly filtered by 6th column (interface name)
         val arpOut = runSu("cat /proc/net/arp")
         for (line in arpOut.lines().drop(1)) {
             val parts = line.trim().split(Regex("\\s+"))
-            if (parts.size >= 4) {
-                addDevice(parts[0], parts[3])
+            if (parts.size >= 6) {
+                val arpIface = parts[5].trim()
+                if (arpIface == iface) {
+                    addDevice(parts[0], parts[3])
+                }
             }
         }
 
