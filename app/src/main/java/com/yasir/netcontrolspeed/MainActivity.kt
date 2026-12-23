@@ -201,7 +201,7 @@ fun NetControlSpeedScreen() {
                 } else {
                     val gw = if (tab == 1) RootController.getGatewayIp(detected) else ""
                     val blockedMacs = RootController.getBlockedMacs(context)
-                    val list = RootController.getConnectedDevices(detected).map { dev ->
+                    val list = RootController.getConnectedDevices(detected, doPingScan = true, excludeGateway = (tab == 1)).map { dev ->
                         val isBlk = blockedMacs.contains(dev.mac.trim().uppercase())
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)

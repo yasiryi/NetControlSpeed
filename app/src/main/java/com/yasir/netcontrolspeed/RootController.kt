@@ -110,13 +110,22 @@ object RootController {
         val prefix = getInterfaceSubnetPrefix(iface)
         if (prefix.isBlank()) return
         val batchSize = getOptimalBatchSize()
-        // Run pings in safe CPU-scaled batches instead of spawning 254 processes at once
+        // 1. Safe CPU-scaled ping sweep to wake up all connected clients into ARP/neigh table
         val cmd = "i=1; c=0; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 -I $iface $prefix.${'$'}i >/dev/null 2>&1 & c=${'$'}((c+1)); if [ ${'$'}c -ge $batchSize ]; then wait; c=0; fi; i=${'$'}((i+1)); done; wait"
         runSu(cmd)
+        // 2. Also send a tiny UDP probe packet via Java DatagramSocket for devices that block ICMP ping
         try {
-            for (host in listOf(1, 2, 100, 101, 102, 103, 104, 105)) {
-                InetAddress.getByName("$prefix.$host").isReachable(100)
+            val socket = java.net.DatagramSocket()
+            val data = byteArrayOf(0)
+            for (i in 1..254) {
+                try {
+                    val addr = InetAddress.getByName("$prefix.$i")
+                    val packet = java.net.DatagramPacket(data, data.size, addr, 5353)
+                    socket.send(packet)
+                } catch (_: Exception) {
+                }
             }
+            socket.close()
         } catch (_: Exception) {
         }
     }
@@ -285,7 +294,7 @@ object RootController {
     }
 
     // Strict interface isolation: only return devices belonging to the requested iface (Hotspot OR Wi-Fi)
-    fun getConnectedDevices(iface: String, doPingScan: Boolean = true): List<ConnectedDevice> {
+    fun getConnectedDevices(iface: String, doPingScan: Boolean = true, excludeGateway: Boolean = false): List<ConnectedDevice> {
         if (doPingScan) {
             scanSubnetWithPing(iface)
         }
@@ -303,6 +312,10 @@ object RootController {
 
             // Strict subnet guard: ignore IPs from the other interface's subnet
             if (subnetPrefix.isNotBlank() && !cleanIp.startsWith("$subnetPrefix.")) {
+                return
+            }
+            // Exclude the hotspot host phone / router gateway from the client list when requested
+            if (excludeGateway && gatewayIp.isNotBlank() && cleanIp == gatewayIp) {
                 return
             }
 
