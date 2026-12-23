@@ -555,8 +555,10 @@ fun NetControlSpeedScreen() {
                             device = device,
                             onApplyDownloadLimit = { kbps ->
                                 RootController.saveDeviceDownloadLimit(context, device.mac, kbps)
-                                scope.launch(Dispatchers.IO) {
-                                    RootController.setDeviceDownloadLimit(iface, device.ip, kbps)
+                                if (selectedTab == 0 && iface.isNotBlank()) {
+                                    scope.launch(Dispatchers.IO) {
+                                        RootController.setDeviceDownloadLimit(iface, device.ip, kbps)
+                                    }
                                 }
                                 devices = devices.toMutableList().apply {
                                     this[index] = device.copy(downloadLimitKbps = kbps)
@@ -564,8 +566,10 @@ fun NetControlSpeedScreen() {
                             },
                             onApplyUploadLimit = { kbps ->
                                 RootController.saveDeviceUploadLimit(context, device.mac, kbps)
-                                scope.launch(Dispatchers.IO) {
-                                    RootController.setDeviceUploadLimit(iface, device.ip, kbps)
+                                if (selectedTab == 0 && iface.isNotBlank()) {
+                                    scope.launch(Dispatchers.IO) {
+                                        RootController.setDeviceUploadLimit(iface, device.ip, kbps)
+                                    }
                                 }
                                 devices = devices.toMutableList().apply {
                                     this[index] = device.copy(uploadLimitKbps = kbps)

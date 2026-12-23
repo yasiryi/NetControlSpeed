@@ -411,7 +411,7 @@ object RootController {
     // Separate Download (dst) limit: -1 = Full (Unlimited), >0 = kbps
     fun setDeviceDownloadLimit(iface: String, ip: String, kbps: Int) {
         if (iface.isBlank() || !ip.contains(".")) return
-        val lastOctet = ip.substringAfterLast(".").toIntOrNull() ?: return
+        val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
         val classIdDown = lastOctet + 10
         val prioDown = lastOctet + 100
 
@@ -431,9 +431,9 @@ object RootController {
     // Separate Upload (src) limit: -1 = Full (Unlimited), >0 = kbps
     fun setDeviceUploadLimit(iface: String, ip: String, kbps: Int) {
         if (iface.isBlank() || !ip.contains(".")) return
-        val lastOctet = ip.substringAfterLast(".").toIntOrNull() ?: return
+        val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
         val classIdUp = lastOctet + 300
-        val prioUp = lastOctet + 400
+        val prioUp = lastOctet + 600
 
         // Ensure no old 0k iptables DROP rule remains
         runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
@@ -536,7 +536,12 @@ object RootController {
     }
 
     fun resetAll(iface: String) {
-        runSu("tc qdisc del dev $iface root 2>/dev/null")
+        if (iface.isNotBlank()) {
+            runSu("tc qdisc del dev $iface root 2>/dev/null")
+        }
+        runSu("rm -f /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
+        runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
+        runSu("hostapd_cli -i wlan2 reload_mac_acl 2>/dev/null")
         runSu("iptables -F FORWARD")
     }
 
