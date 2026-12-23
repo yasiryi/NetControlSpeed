@@ -337,7 +337,7 @@ object RootController {
         val namesByMac = mutableMapOf<String, String>()
         // Source 1: Deep Auto-Detect DHCP leases & Android Tethering/Wi-Fi/Connectivity dumpsys for Hotspot tab
         if (isHotspotIface) {
-            val leaseCmd = "for f in /data/misc/dhcp/*.leases /data/misc/dhcp/dnsmasq.leases* /data/misc/apexdata/com.android.tethering/misc/dhcp/* /data/vendor/var/run/hostapd.leases /data/vendor/dhcp/* /data/misc/tethering/* /data/misc/wifi/softap* /data/vendor/wifi/*leases*; do [ -f \"$f\" ] && cat \"$f\" 2>/dev/null; done; find /data/misc /data/vendor -maxdepth 4 -iname '*lease*' -o -iname '*dhcp*' 2>/dev/null | head -n 20 | xargs -r grep -hE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' 2>/dev/null"
+            val leaseCmd = "for f in /data/misc/dhcp/*.leases /data/misc/dhcp/dnsmasq.leases* /data/misc/apexdata/com.android.tethering/misc/dhcp/* /data/vendor/var/run/hostapd.leases /data/vendor/dhcp/* /data/misc/tethering/* /data/misc/wifi/softap* /data/vendor/wifi/*leases*; do [ -f \"${'$'}f\" ] && cat \"${'$'}f\" 2>/dev/null; done; find /data/misc /data/vendor -maxdepth 4 -iname '*lease*' -o -iname '*dhcp*' 2>/dev/null | head -n 20 | xargs -r grep -hE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' 2>/dev/null"
             val leaseOut = runSu(leaseCmd)
             for (line in leaseOut.lines()) {
                 val parts = line.trim().split(Regex("\\s+"))
