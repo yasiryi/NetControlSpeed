@@ -55,9 +55,9 @@ object RootController {
             val match = active.firstOrNull { it.first.contains(pattern, ignoreCase = true) }
             if (match != null) return match.first
         }
-        val nonWlan0 = active.firstOrNull { it.first != "wlan0" }
-        if (nonWlan0 != null) return nonWlan0.first
-        return active.firstOrNull()?.first ?: "ap0"
+        // Strictly ignore wlan0/eth0 so Wi-Fi never shows up inside the Hotspot tab
+        val nonWlan = active.firstOrNull { it.first != "wlan0" && !it.first.equals("eth0", ignoreCase = true) }
+        return nonWlan?.first ?: ""
     }
 
     fun detectWifiInterface(): String {

@@ -195,16 +195,20 @@ fun NetControlSpeedScreen() {
                 } else {
                     RootController.detectWifiInterface()
                 }
-                val gw = if (tab == 1) RootController.getGatewayIp(detected) else ""
-                val blockedMacs = RootController.getBlockedMacs(context)
-                val list = RootController.getConnectedDevices(detected).map { dev ->
-                    val isBlk = blockedMacs.contains(dev.mac.trim().uppercase())
-                    if (isBlk) {
-                        RootController.setDeviceBlocked(dev.ip, dev.mac, true)
+                if (tab == 0 && detected.isBlank()) {
+                    Triple("", "", emptyList())
+                } else {
+                    val gw = if (tab == 1) RootController.getGatewayIp(detected) else ""
+                    val blockedMacs = RootController.getBlockedMacs(context)
+                    val list = RootController.getConnectedDevices(detected).map { dev ->
+                        val isBlk = blockedMacs.contains(dev.mac.trim().uppercase())
+                        if (isBlk) {
+                            RootController.setDeviceBlocked(dev.ip, dev.mac, true)
+                        }
+                        dev.copy(isBlocked = isBlk)
                     }
-                    dev.copy(isBlocked = isBlk)
+                    Triple(detected, gw, list)
                 }
-                Triple(detected, gw, list)
             }
             iface = result.first
             gatewayIp = result.second
@@ -214,7 +218,9 @@ fun NetControlSpeedScreen() {
             } else {
                 ""
             }
-            statusText = if (result.third.isEmpty()) {
+            statusText = if (tab == 0 && result.first.isBlank()) {
+                "Hotspot is OFF (No active hotspot interface)"
+            } else if (result.third.isEmpty()) {
                 "No devices found ($iface)"
             } else {
                 val modeLabel = if (tab == 0) "Hotspot" else "Wi-Fi"
@@ -398,21 +404,23 @@ fun NetControlSpeedScreen() {
                 }
             },
             dismissButton = {
-                if (blockedList.isNotEmpty()) {
-                    TextButton(onClick = {
-                        val toClear = blockedList
-                        RootController.clearAllBlockedMacs(context)
-                        scope.launch(Dispatchers.IO) {
-                            toClear.forEach { (mac, _) ->
-                                RootController.setDeviceBlocked("", mac, false)
-                            }
+                TextButton(onClick = {
+                    val toClear = blockedList
+                    RootController.clearAllBlockedMacs(context)
+                    scope.launch(Dispatchers.IO) {
+                        if (iface.isNotBlank()) {
+                            RootController.resetAll(iface)
                         }
-                        blockedList = emptyList()
-                        devices = devices.map { it.copy(isBlocked = false) }
-                        Toast.makeText(context, "All devices unblocked", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Text("Clear All", color = Color(0xFFC62828))
+                        toClear.forEach { (mac, _) ->
+                            RootController.setDeviceBlocked("", mac, false)
+                        }
                     }
+                    blockedList = emptyList()
+                    devices = devices.map { it.copy(speedLimitKbps = 0, isBlocked = false) }
+                    statusText = if (iface.isNotBlank()) "All limits & blocks reset ($iface)" else "All limits & blocks reset"
+                    Toast.makeText(context, "Reset All completed", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("Reset All", color = Color(0xFFC62828), fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -505,18 +513,20 @@ fun NetControlSpeedScreen() {
                                 )
                             }
                         }
-                        OutlinedButton(onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                RootController.resetAll(iface)
-                                RootController.clearAllBlockedMacs(context)
-                                blockedList = emptyList()
-                                withContext(Dispatchers.Main) {
-                                    devices = devices.map { it.copy(speedLimitKbps = 0, isBlocked = false) }
-                                    statusText = "All limits & blocks reset ($iface)"
-                                }
+                        if (selectedTab == 1 && connectionType.isNotBlank()) {
+                            val isHotspotSig = connectionType.contains("Hotspot", ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isHotspotSig) Color(0xFFFFF3E0) else Color(0xFFE1F5FE)
+                            ) {
+                                Text(
+                                    text = if (isHotspotSig) "Mobile Hotspot" else "Wi-Fi Router",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isHotspotSig) Color(0xFFE65100) else Color(0xFF0277BD),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
                             }
-                        }) {
-                            Text("Reset All")
                         }
                     }
                 }
