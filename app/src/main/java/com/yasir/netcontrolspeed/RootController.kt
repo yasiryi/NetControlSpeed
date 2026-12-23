@@ -1,5 +1,11 @@
 package com.yasir.netcontrolspeed
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.wifi.WifiManager
+import java.net.Inet4Address
+
 data class ConnectedDevice(
     val ip: String,
     val mac: String,
@@ -28,6 +34,42 @@ object RootController {
             output.contains("wlan1") -> "wlan1"
             output.contains("swlan0") -> "swlan0"
             else -> "ap0"
+        }
+    }
+
+    fun detectWifiInterface(): String {
+        val output = runSu("ip route show default | awk '/dev/ {print \$5}' | head -n 1")
+        return if (output.isNotBlank() && !output.contains("rmnet")) output.trim() else "wlan0"
+    }
+
+    fun getGatewayIp(iface: String): String {
+        val out = runSu("ip route show dev $iface | awk '/default/ {print \$3}' | head -n 1")
+        return out.trim()
+    }
+
+    // Non-root automatic router gateway detection for ANY Wi-Fi router
+    fun detectRouterGatewayNoRoot(context: Context): String {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork
+            val linkProps: LinkProperties? = if (network != null) cm.getLinkProperties(network) else null
+            val routeGateway = linkProps?.routes
+                ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+                ?.gateway?.hostAddress
+            if (!routeGateway.isNullOrBlank() && routeGateway != "0.0.0.0") {
+                return routeGateway
+            }
+
+            @Suppress("DEPRECATION")
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val gwInt = wm.dhcpInfo?.gateway ?: 0
+            if (gwInt != 0) {
+                return "${gwInt and 0xFF}.${gwInt shr 8 and 0xFF}.${gwInt shr 16 and 0xFF}.${gwInt shr 24 and 0xFF}"
+            }
+            ""
+        } catch (e: Exception) {
+            ""
         }
     }
 
@@ -67,9 +109,13 @@ object RootController {
         if (block) {
             runSu("iptables -I FORWARD -s $ip -j DROP")
             runSu("iptables -I FORWARD -d $ip -j DROP")
+            runSu("iptables -I INPUT -s $ip -j DROP")
+            runSu("iptables -I OUTPUT -d $ip -j DROP")
         } else {
             runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
             runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
+            runSu("iptables -D INPUT -s $ip -j DROP 2>/dev/null")
+            runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
         }
     }
 
