@@ -864,7 +864,7 @@ fun DeviceSlotCard(
     onToggleBlock: (Boolean) -> Unit,
     onRename: (String) -> Unit
 ) {
-    val presets = listOf(-1 to "Full", 0 to "0k", 128 to "128k", 256 to "256k", 512 to "512k", 1024 to "1M")
+    val presets = listOf(-1 to "Full", 128 to "128k", 256 to "256k", 512 to "512k", 1024 to "1M")
     var showRenameDialog by remember { mutableStateOf(false) }
     if (showRenameDialog) {
         var nameInput by remember { mutableStateOf(device.deviceName) }
@@ -962,11 +962,7 @@ fun DeviceSlotCard(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = when (device.downloadLimitKbps) {
-                    -1 -> "Download: Unlimited"
-                    0 -> "Download: 0 kbps (Paused)"
-                    else -> "Download: ${device.downloadLimitKbps} kbps"
-                },
+                text = if (device.downloadLimitKbps <= 0) "Download: Unlimited" else "Download: ${device.downloadLimitKbps} kbps",
                 fontSize = 12.sp,
                 color = SkyBluePrimary,
                 fontWeight = FontWeight.SemiBold
@@ -986,11 +982,7 @@ fun DeviceSlotCard(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = when (device.uploadLimitKbps) {
-                    -1 -> "Upload: Unlimited"
-                    0 -> "Upload: 0 kbps (Paused)"
-                    else -> "Upload: ${device.uploadLimitKbps} kbps"
-                },
+                text = if (device.uploadLimitKbps <= 0) "Upload: Unlimited" else "Upload: ${device.uploadLimitKbps} kbps",
                 fontSize = 12.sp,
                 color = Color(0xFF00838F),
                 fontWeight = FontWeight.SemiBold
