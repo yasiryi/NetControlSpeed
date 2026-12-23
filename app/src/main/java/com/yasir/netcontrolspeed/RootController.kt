@@ -392,4 +392,52 @@ object RootController {
         runSu("tc qdisc del dev $iface root 2>/dev/null")
         runSu("iptables -F FORWARD")
     }
+
+    fun detectConnectionType(gatewayIp: String, devices: List<ConnectedDevice>): String {
+        if (gatewayIp.isBlank()) return "Not Connected"
+        // Common mobile hotspot gateway subnets
+        if (gatewayIp.startsWith("192.168.43.") ||   // Android default hotspot
+            gatewayIp.startsWith("192.168.225.") ||  // Jio / some Android hotspots
+            gatewayIp.startsWith("172.20.10.") ||    // iPhone hotspot
+            gatewayIp.startsWith("192.168.137.")     // Windows / some phone hotspots
+        ) {
+            return "Mobile Hotspot Signal"
+        }
+        val gwDevice = devices.firstOrNull { it.ip == gatewayIp }
+        if (gwDevice != null) {
+            val name = gwDevice.deviceName.lowercase()
+            val isRouterBrand = name.contains("tp-link") ||
+                name.contains("tenda") ||
+                name.contains("d-link") ||
+                name.contains("fiberhome") ||
+                name.contains("router")
+            if (isRouterBrand) return "Wi-Fi Router Signal"
+            if (name.contains("private mac") ||
+                name.contains("infinix") ||
+                name.contains("tecno") ||
+                name.contains("samsung") ||
+                name.contains("xiaomi") ||
+                name.contains("redmi") ||
+                name.contains("oppo") ||
+                name.contains("realme") ||
+                name.contains("oneplus") ||
+                name.contains("vivo") ||
+                name.contains("apple") ||
+                name.contains("iphone")
+            ) {
+                return "Mobile Hotspot Signal"
+            }
+        }
+        // Common home/shop router gateway IPs
+        if (gatewayIp.endsWith(".1.1") ||
+            gatewayIp.endsWith(".0.1") ||
+            gatewayIp.endsWith(".10.1") ||
+            gatewayIp.endsWith(".100.1") ||
+            gatewayIp.endsWith(".18.1")
+        ) {
+            return "Wi-Fi Router Signal"
+        }
+        return "Wi-Fi Network"
+    }
+
 }

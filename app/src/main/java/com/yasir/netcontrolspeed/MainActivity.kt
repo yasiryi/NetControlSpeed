@@ -171,6 +171,7 @@ fun NetControlSpeedScreen() {
 
     var iface by remember { mutableStateOf("ap0") }
     var gatewayIp by remember { mutableStateOf("") }
+    var connectionType by remember { mutableStateOf("") }
     var routerIpNoRoot by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf(listOf<ConnectedDevice>()) }
     var statusText by remember { mutableStateOf("Tap Refresh to scan devices") }
@@ -195,6 +196,11 @@ fun NetControlSpeedScreen() {
             iface = result.first
             gatewayIp = result.second
             devices = result.third
+            connectionType = if (tab == 1) {
+                RootController.detectConnectionType(result.second, result.third)
+            } else {
+                ""
+            }
             statusText = if (result.third.isEmpty()) {
                 "No devices found ($iface)"
             } else {
@@ -273,10 +279,17 @@ fun NetControlSpeedScreen() {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(statusText, fontWeight = FontWeight.Medium, color = Color(0xFF01579B))
                             if (selectedTab == 1 && gatewayIp.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val badgeColor = if (connectionType.contains("Hotspot", ignoreCase = true)) {
+                                    Color(0xFFE65100)
+                                } else {
+                                    Color(0xFF0277BD)
+                                }
                                 Text(
-                                    text = "Auto Root • Router: $gatewayIp",
-                                    fontSize = 11.sp,
-                                    color = Color.Gray
+                                    text = "$connectionType ($gatewayIp)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor
                                 )
                             }
                         }
