@@ -11,7 +11,7 @@ data class ConnectedDevice(
     val ip: String,
     val mac: String,
     val deviceName: String = "Unknown Device",
-    val speedLimitKbps: Int = 0,
+    val speedLimitKbps: Int = -1,
     val isBlocked: Boolean = false
 )
 
@@ -381,23 +381,49 @@ object RootController {
     }
 
     fun initTrafficControl(iface: String) {
-        runSu("tc qdisc del dev $iface root 2>/dev/null")
-        runSu("tc qdisc add dev $iface root handle 1: htb default 1")
-        runSu("tc class add dev $iface parent 1: classid 1:1 htb rate 100mbit")
+        // Only initialize root qdisc if htb 1: is not already attached (preserves other devices' limits)
+        val existing = runSu("tc qdisc show dev $iface")
+        if (!existing.contains("htb 1:")) {
+            runSu("tc qdisc del dev $iface root 2>/dev/null")
+            runSu("tc qdisc add dev $iface root handle 1: htb default 1")
+            runSu("tc class add dev $iface parent 1: classid 1:1 htb rate 100mbit ceil 100mbit")
+        }
     }
 
+    // kbps: -1 = Unlimited (Full), 0 = No Internet (stay connected), >0 = Upload + Download limit in kbps
     fun setDeviceSpeedLimit(iface: String, ip: String, kbps: Int) {
-        val classId = ip.substringAfterLast(".").toIntOrNull()?.plus(10) ?: return
+        if (iface.isBlank() || !ip.contains(".")) return
+        val lastOctet = ip.substringAfterLast(".").toIntOrNull() ?: return
+        val classId = lastOctet + 10
+        val prioDown = lastOctet + 100
+        val prioUp = lastOctet + 400
+
+        // Always clear any prior zero-speed (no-net) iptables rules for this IP
+        runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
+        runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
+
+        initTrafficControl(iface)
+        // Remove old tc filters & class for this specific device only
+        runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioDown 2>/dev/null")
+        runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null")
         runSu("tc class del dev $iface classid 1:$classId 2>/dev/null")
-        if (kbps > 0) {
-            runSu("tc class add dev $iface parent 1: classid 1:$classId htb rate ${kbps}kbit ceil ${kbps}kbit")
-            runSu("tc filter add dev $iface protocol ip parent 1:0 prio 1 u32 match ip dst $ip flowid 1:$classId")
+
+        if (kbps == 0) {
+            // Pause internet only (device stays connected, no hostapd kick/deauth)
+            runSu("iptables -I FORWARD 1 -s $ip -j DROP")
+            runSu("iptables -I FORWARD 1 -d $ip -j DROP")
+        } else if (kbps > 0) {
+            val burst = (kbps / 8).coerceIn(15, 64)
+            runSu("tc class add dev $iface parent 1: classid 1:$classId htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k")
+            // Apply the exact same limit to BOTH Download (dst) and Upload (src)
+            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classId")
+            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioUp u32 match ip src $ip flowid 1:$classId")
         }
     }
 
     fun kickFromHotspot(mac: String) {
         val cleanMac = mac.trim().lowercase()
-        if (!cleanMac.contains(":")) return
+        if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
         val ifaces = listOf("ap0", "ap_br_ap0", "swlan0", "wlan1", "wlan2", "softap0")
         val ctrlDirs = listOf("/data/vendor/wifi/hostapd/ctrl", "/data/misc/wifi/hostapd", "/var/run/hostapd")
         for (ifc in ifaces) {
@@ -466,7 +492,7 @@ object RootController {
 
     fun saveBlockedMac(context: Context, mac: String, block: Boolean) {
         val cleanMac = mac.trim().uppercase()
-        if (!cleanMac.contains(":")) return
+        if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
         val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
         val current = prefs.getStringSet("blocked_macs", emptySet())?.toMutableSet() ?: mutableSetOf()
         if (block) {
@@ -537,7 +563,7 @@ object RootController {
 
     fun saveBlockedDeviceInfo(context: Context, mac: String, name: String, block: Boolean) {
         val cleanMac = mac.trim().uppercase()
-        if (!cleanMac.contains(":")) return
+        if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
         saveBlockedMac(context, cleanMac, block)
         val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
         val editor = prefs.edit()
@@ -561,7 +587,7 @@ object RootController {
 
     fun saveCustomDeviceName(context: Context, mac: String, customName: String) {
         val cleanMac = mac.trim().uppercase()
-        if (!cleanMac.contains(":")) return
+        if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
         val prefs = context.getSharedPreferences("custom_device_names_prefs", Context.MODE_PRIVATE)
         val trimmed = customName.trim()
         if (trimmed.isBlank()) {
@@ -575,6 +601,14 @@ object RootController {
         val cleanMac = mac.trim().uppercase()
         val prefs = context.getSharedPreferences("custom_device_names_prefs", Context.MODE_PRIVATE)
         return prefs.getString(cleanMac, "") ?: ""
+    }
+
+
+    fun isValidMacOrIp(entry: String): Boolean {
+        val clean = entry.trim().replace("-", ":").uppercase()
+        val macRegex = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
+        val ipRegex = Regex("^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$")
+        return macRegex.matches(clean) || ipRegex.matches(clean)
     }
 
 }

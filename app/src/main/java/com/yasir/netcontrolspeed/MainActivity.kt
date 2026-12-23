@@ -202,7 +202,7 @@ fun NetControlSpeedScreen() {
                     val gw = if (tab == 1) RootController.getGatewayIp(detected) else ""
                     val blockedMacs = RootController.getBlockedMacs(context)
                     val list = RootController.getConnectedDevices(detected, doPingScan = true, excludeGateway = (tab == 1)).map { dev ->
-                        val isBlk = blockedMacs.contains(dev.mac.trim().uppercase())
+                        val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) || blockedMacs.contains(dev.ip.trim())
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)
                         }
@@ -269,7 +269,7 @@ fun NetControlSpeedScreen() {
                             OutlinedTextField(
                                 value = manualMacInput,
                                 onValueChange = { manualMacInput = it },
-                                label = { Text("MAC (AA:BB:CC:DD:EE:FF)", fontSize = 11.sp) },
+                                label = { Text("MAC or IP (e.g. 192.168.1.5)", fontSize = 11.sp) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -282,32 +282,35 @@ fun NetControlSpeedScreen() {
                             )
                             Button(
                                 onClick = {
-                                    val normalizedMac = manualMacInput.trim().replace("-", ":").uppercase()
-                                    val macRegex = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
-                                    if (!macRegex.matches(normalizedMac)) {
+                                    val normalizedEntry = manualMacInput.trim().replace("-", ":").uppercase()
+                                    if (!RootController.isValidMacOrIp(normalizedEntry)) {
                                         Toast.makeText(
                                             context,
-                                            "Enter valid MAC (e.g. AA:BB:CC:DD:EE:FF)",
+                                            "Enter valid MAC or IP address",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     } else {
-                                        val finalName = manualNameInput.trim().ifBlank { "Manual Block" }
-                                        RootController.saveBlockedDeviceInfo(context, normalizedMac, finalName, true)
+                                        val isIp = normalizedEntry.contains(".")
+                                        val finalName = manualNameInput.trim().ifBlank { if (isIp) "Manual IP Block" else "Manual MAC Block" }
+                                        RootController.saveBlockedDeviceInfo(context, normalizedEntry, finalName, true)
                                         scope.launch(Dispatchers.IO) {
-                                            val matchedIp = devices.firstOrNull {
-                                                it.mac.equals(normalizedMac, ignoreCase = true)
-                                            }?.ip ?: ""
-                                            RootController.setDeviceBlocked(matchedIp, normalizedMac, true)
+                                            if (isIp) {
+                                                val matchedMac = devices.firstOrNull { it.ip == normalizedEntry }?.mac ?: ""
+                                                RootController.setDeviceBlocked(normalizedEntry, matchedMac, true)
+                                            } else {
+                                                val matchedIp = devices.firstOrNull { it.mac.equals(normalizedEntry, ignoreCase = true) }?.ip ?: ""
+                                                RootController.setDeviceBlocked(matchedIp, normalizedEntry, true)
+                                            }
                                         }
                                         blockedList = RootController.getBlockedDevicesList(context)
                                         devices = devices.map { dev ->
-                                            if (dev.mac.equals(normalizedMac, ignoreCase = true)) {
+                                            if (dev.mac.equals(normalizedEntry, ignoreCase = true) || dev.ip == normalizedEntry) {
                                                 dev.copy(isBlocked = true)
                                             } else dev
                                         }
                                         manualMacInput = ""
                                         manualNameInput = ""
-                                        Toast.makeText(context, "Added & Blocked: $normalizedMac", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Added & Blocked: $normalizedEntry", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -419,7 +422,7 @@ fun NetControlSpeedScreen() {
                         }
                     }
                     blockedList = emptyList()
-                    devices = devices.map { it.copy(speedLimitKbps = 0, isBlocked = false) }
+                    devices = devices.map { it.copy(speedLimitKbps = -1, isBlocked = false) }
                     statusText = if (iface.isNotBlank()) "All limits & blocks reset ($iface)" else "All limits & blocks reset"
                     Toast.makeText(context, "Reset All completed", Toast.LENGTH_SHORT).show()
                 }) {
@@ -540,7 +543,6 @@ fun NetControlSpeedScreen() {
                             device = device,
                             onApplyLimit = { kbps ->
                                 scope.launch(Dispatchers.IO) {
-                                    RootController.initTrafficControl(iface)
                                     RootController.setDeviceSpeedLimit(iface, device.ip, kbps)
                                 }
                                 devices = devices.toMutableList().apply {
@@ -839,7 +841,7 @@ fun DeviceSlotCard(
     onToggleBlock: (Boolean) -> Unit,
     onRename: (String) -> Unit
 ) {
-    val presets = listOf(0 to "Full", 128 to "128k", 256 to "256k", 512 to "512k", 1024 to "1M")
+    val presets = listOf(-1 to "Full", 0 to "0k", 128 to "128k", 256 to "256k", 512 to "512k", 1024 to "1M")
     var showRenameDialog by remember { mutableStateOf(false) }
     if (showRenameDialog) {
         var nameInput by remember { mutableStateOf(device.deviceName) }
@@ -937,7 +939,11 @@ fun DeviceSlotCard(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = if (device.speedLimitKbps == 0) "Speed: Unlimited" else "Limit: ${device.speedLimitKbps} kbps",
+                text = when (device.speedLimitKbps) {
+                    -1 -> "Speed: Unlimited (Up & Down)"
+                    0 -> "Speed: 0 kbps (No Net, Connected)"
+                    else -> "Limit: ${device.speedLimitKbps} kbps (Up & Down)"
+                },
                 fontSize = 13.sp,
                 color = SkyBluePrimary,
                 fontWeight = FontWeight.SemiBold
