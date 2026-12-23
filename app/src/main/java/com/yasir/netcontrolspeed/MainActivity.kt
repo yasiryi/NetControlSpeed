@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -17,7 +19,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material3.*
@@ -27,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -318,6 +323,29 @@ fun NetControlSpeedScreen() {
     }
 }
 
+private fun injectAutoFillJs(webView: WebView?, username: String, password: String) {
+    if (webView == null || (username.isBlank() && password.isBlank())) return
+    val escUser = username.replace("'", "\\'")
+    val escPass = password.replace("'", "\\'")
+    val js = """
+        (function() {
+            var passInputs = document.querySelectorAll('input[type="password"]');
+            if (passInputs.length > 0) {
+                passInputs[0].value = '$escPass';
+                passInputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+                passInputs[0].dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            var userInputs = document.querySelectorAll('input[type="text"], input[type="email"], input[name*="user" i], input[id*="user" i], input[name*="name" i]');
+            if (userInputs.length > 0) {
+                userInputs[0].value = '$escUser';
+                userInputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+                userInputs[0].dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        })();
+    """.trimIndent()
+    webView.evaluateJavascript(js, null)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun RouterInAppWebViewTab(
@@ -326,11 +354,83 @@ fun RouterInAppWebViewTab(
     onDetect: () -> Unit
 ) {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("router_creds_prefs", Context.MODE_PRIVATE) }
     val routerUrl = if (routerIp.isNotBlank()) "http://$routerIp" else ""
+
     var showWebView by remember(routerIp) { mutableStateOf(routerIp.isNotBlank()) }
+    var currentUrl by remember(routerUrl) { mutableStateOf(routerUrl) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    var showCredsDialog by remember { mutableStateOf(false) }
+    var savedUser by remember(routerIp) { mutableStateOf(prefs.getString("user_$routerIp", "") ?: "") }
+    var savedPass by remember(routerIp) { mutableStateOf(prefs.getString("pass_$routerIp", "") ?: "") }
+
+    fun openInChrome(urlToOpen: String) {
+        if (urlToOpen.isBlank()) return
+        try {
+            val chromeIntent = Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)).apply {
+                setPackage("com.android.chrome")
+            }
+            context.startActivity(chromeIntent)
+        } catch (e: Exception) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)))
+            } catch (ex: Exception) {
+                Toast.makeText(context, "Could not open browser", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    if (showCredsDialog) {
+        var userInput by remember { mutableStateOf(savedUser) }
+        var passInput by remember { mutableStateOf(savedPass) }
+        AlertDialog(
+            onDismissRequest = { showCredsDialog = false },
+            title = { Text("Save Router Login ($routerIp)", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = userInput,
+                        onValueChange = { userInput = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = passInput,
+                        onValueChange = { passInput = it },
+                        label = { Text("Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    prefs.edit()
+                        .putString("user_$routerIp", userInput.trim())
+                        .putString("pass_$routerIp", passInput)
+                        .apply()
+                    savedUser = userInput.trim()
+                    savedPass = passInput
+                    showCredsDialog = false
+                    injectAutoFillJs(webViewRef, savedUser, savedPass)
+                    Toast.makeText(context, "Saved & Auto-filled!", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCredsDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Column(modifier = modifier.padding(10.dp)) {
-        // Top Bar with Router Link + Copy Button + Detect Button
+        // Top Bar with Router Link + Copy + Open in Chrome (Arrow) + Save/AutoFill
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -351,30 +451,40 @@ fun RouterInAppWebViewTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (routerUrl.isNotBlank()) routerUrl else "No router detected",
-                            fontSize = 14.sp,
+                            text = if (currentUrl.isNotBlank()) currentUrl else "No router detected",
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (routerUrl.isNotBlank()) Color(0xFF01579B) else Color.Gray
+                            color = if (currentUrl.isNotBlank()) Color(0xFF01579B) else Color.Gray,
+                            maxLines = 1
                         )
                     }
-                    if (routerUrl.isNotBlank()) {
-                        IconButton(onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Router URL", routerUrl))
-                            Toast.makeText(context, "Link copied: $routerUrl", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = "Copy Link",
-                                tint = SkyBluePrimary
-                            )
+                    if (currentUrl.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Router URL", currentUrl))
+                                Toast.makeText(context, "Link copied: $currentUrl", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Copy Link",
+                                    tint = SkyBluePrimary
+                                )
+                            }
+                            IconButton(onClick = { openInChrome(currentUrl) }) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInBrowser,
+                                    contentDescription = "Open in Chrome",
+                                    tint = SkyBluePrimary
+                                )
+                            }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Button(
                         onClick = {
@@ -383,21 +493,34 @@ fun RouterInAppWebViewTab(
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary)
+                        colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                     ) {
-                        Text("Auto Detect", color = Color.White, fontSize = 12.sp)
+                        Text("Detect", color = Color.White, fontSize = 12.sp)
                     }
                     if (routerUrl.isNotBlank()) {
                         OutlinedButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Router URL", routerUrl))
-                                Toast.makeText(context, "Link copied for browser!", Toast.LENGTH_SHORT).show()
-                            },
+                            onClick = { showCredsDialog = true },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                         ) {
-                            Text("Copy Link", fontSize = 12.sp)
+                            Icon(Icons.Default.Key, contentDescription = "Save Login", modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save Login", fontSize = 11.sp)
+                        }
+                        if (savedUser.isNotBlank() || savedPass.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    injectAutoFillJs(webViewRef, savedUser, savedPass)
+                                    Toast.makeText(context, "Auto-filled login!", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                Text("Auto-Fill", fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -417,16 +540,28 @@ fun RouterInAppWebViewTab(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            webViewClient = WebViewClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (!url.isNullOrBlank()) {
+                                        currentUrl = url
+                                    }
+                                    if (savedUser.isNotBlank() || savedPass.isNotBlank()) {
+                                        injectAutoFillJs(view, savedUser, savedPass)
+                                    }
+                                }
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
+                            webViewRef = this
                             loadUrl(routerUrl)
                         }
                     },
                     update = { webView ->
-                        if (webView.url != routerUrl) {
+                        webViewRef = webView
+                        if (webView.url == null) {
                             webView.loadUrl(routerUrl)
                         }
                     }
@@ -440,7 +575,7 @@ fun RouterInAppWebViewTab(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Connect to any Wi-Fi and tap Auto Detect",
+                    text = "Connect to any Wi-Fi and tap Detect",
                     color = Color.Gray,
                     fontSize = 14.sp
                 )
