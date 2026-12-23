@@ -11,7 +11,8 @@ data class ConnectedDevice(
     val ip: String,
     val mac: String,
     val deviceName: String = "Unknown Device",
-    val speedLimitKbps: Int = -1,
+    val downloadLimitKbps: Int = -1,
+    val uploadLimitKbps: Int = -1,
     val isBlocked: Boolean = false
 )
 
@@ -390,34 +391,45 @@ object RootController {
         }
     }
 
-    // kbps: -1 = Unlimited (Full), 0 = No Internet (stay connected), >0 = Upload + Download limit in kbps
-    fun setDeviceSpeedLimit(iface: String, ip: String, kbps: Int) {
+    // Separate Download (dst) limit: -1 = Full, 0 = Pause Download, >0 = kbps
+    fun setDeviceDownloadLimit(iface: String, ip: String, kbps: Int) {
         if (iface.isBlank() || !ip.contains(".")) return
         val lastOctet = ip.substringAfterLast(".").toIntOrNull() ?: return
-        val classId = lastOctet + 10
+        val classIdDown = lastOctet + 10
         val prioDown = lastOctet + 100
-        val prioUp = lastOctet + 400
 
-        // Always clear any prior zero-speed (no-net) iptables rules for this IP
-        runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
         runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
-
         initTrafficControl(iface)
-        // Remove old tc filters & class for this specific device only
         runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioDown 2>/dev/null")
-        runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null")
-        runSu("tc class del dev $iface classid 1:$classId 2>/dev/null")
+        runSu("tc class del dev $iface classid 1:$classIdDown 2>/dev/null")
 
         if (kbps == 0) {
-            // Pause internet only (device stays connected, no hostapd kick/deauth)
-            runSu("iptables -I FORWARD 1 -s $ip -j DROP")
             runSu("iptables -I FORWARD 1 -d $ip -j DROP")
         } else if (kbps > 0) {
             val burst = (kbps / 8).coerceIn(15, 64)
-            runSu("tc class add dev $iface parent 1: classid 1:$classId htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k")
-            // Apply the exact same limit to BOTH Download (dst) and Upload (src)
-            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classId")
-            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioUp u32 match ip src $ip flowid 1:$classId")
+            runSu("tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k")
+            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown")
+        }
+    }
+
+    // Separate Upload (src) limit: -1 = Full, 0 = Pause Upload, >0 = kbps
+    fun setDeviceUploadLimit(iface: String, ip: String, kbps: Int) {
+        if (iface.isBlank() || !ip.contains(".")) return
+        val lastOctet = ip.substringAfterLast(".").toIntOrNull() ?: return
+        val classIdUp = lastOctet + 300
+        val prioUp = lastOctet + 400
+
+        runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
+        initTrafficControl(iface)
+        runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null")
+        runSu("tc class del dev $iface classid 1:$classIdUp 2>/dev/null")
+
+        if (kbps == 0) {
+            runSu("iptables -I FORWARD 1 -s $ip -j DROP")
+        } else if (kbps > 0) {
+            val burst = (kbps / 8).coerceIn(15, 64)
+            runSu("tc class add dev $iface parent 1: classid 1:$classIdUp htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k")
+            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioUp u32 match ip src $ip flowid 1:$classIdUp")
         }
     }
 
@@ -609,6 +621,46 @@ object RootController {
         val macRegex = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
         val ipRegex = Regex("^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$")
         return macRegex.matches(clean) || ipRegex.matches(clean)
+    }
+
+
+    fun saveDeviceDownloadLimit(context: Context, mac: String, kbps: Int) {
+        val cleanMac = mac.trim().uppercase()
+        if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        if (kbps == -1) {
+            prefs.edit().remove("down_$cleanMac").apply()
+        } else {
+            prefs.edit().putInt("down_$cleanMac", kbps).apply()
+        }
+    }
+
+    fun getDeviceDownloadLimit(context: Context, mac: String): Int {
+        val cleanMac = mac.trim().uppercase()
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        return prefs.getInt("down_$cleanMac", -1)
+    }
+
+    fun saveDeviceUploadLimit(context: Context, mac: String, kbps: Int) {
+        val cleanMac = mac.trim().uppercase()
+        if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        if (kbps == -1) {
+            prefs.edit().remove("up_$cleanMac").apply()
+        } else {
+            prefs.edit().putInt("up_$cleanMac", kbps).apply()
+        }
+    }
+
+    fun getDeviceUploadLimit(context: Context, mac: String): Int {
+        val cleanMac = mac.trim().uppercase()
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        return prefs.getInt("up_$cleanMac", -1)
+    }
+
+    fun clearAllSpeedLimits(context: Context) {
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
     }
 
 }

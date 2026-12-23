@@ -206,9 +206,20 @@ fun NetControlSpeedScreen() {
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)
                         }
+                        val savedDown = RootController.getDeviceDownloadLimit(context, dev.mac)
+                        val savedUp = RootController.getDeviceUploadLimit(context, dev.mac)
+                        if (tab == 0 && !isBlk) {
+                            if (savedDown != -1) RootController.setDeviceDownloadLimit(detected, dev.ip, savedDown)
+                            if (savedUp != -1) RootController.setDeviceUploadLimit(detected, dev.ip, savedUp)
+                        }
                         val customName = RootController.getCustomDeviceName(context, dev.mac)
                         val displayName = if (customName.isNotBlank()) customName else dev.deviceName
-                        dev.copy(deviceName = displayName, isBlocked = isBlk)
+                        dev.copy(
+                            deviceName = displayName,
+                            downloadLimitKbps = savedDown,
+                            uploadLimitKbps = savedUp,
+                            isBlocked = isBlk
+                        )
                     }
                     Triple(detected, gw, list)
                 }
@@ -413,6 +424,7 @@ fun NetControlSpeedScreen() {
                 TextButton(onClick = {
                     val toClear = blockedList
                     RootController.clearAllBlockedMacs(context)
+                    RootController.clearAllSpeedLimits(context)
                     scope.launch(Dispatchers.IO) {
                         if (iface.isNotBlank()) {
                             RootController.resetAll(iface)
@@ -422,7 +434,7 @@ fun NetControlSpeedScreen() {
                         }
                     }
                     blockedList = emptyList()
-                    devices = devices.map { it.copy(speedLimitKbps = -1, isBlocked = false) }
+                    devices = devices.map { it.copy(downloadLimitKbps = -1, uploadLimitKbps = -1, isBlocked = false) }
                     statusText = if (iface.isNotBlank()) "All limits & blocks reset ($iface)" else "All limits & blocks reset"
                     Toast.makeText(context, "Reset All completed", Toast.LENGTH_SHORT).show()
                 }) {
@@ -541,12 +553,22 @@ fun NetControlSpeedScreen() {
                     itemsIndexed(devices) { index, device ->
                         DeviceSlotCard(
                             device = device,
-                            onApplyLimit = { kbps ->
+                            onApplyDownloadLimit = { kbps ->
+                                RootController.saveDeviceDownloadLimit(context, device.mac, kbps)
                                 scope.launch(Dispatchers.IO) {
-                                    RootController.setDeviceSpeedLimit(iface, device.ip, kbps)
+                                    RootController.setDeviceDownloadLimit(iface, device.ip, kbps)
                                 }
                                 devices = devices.toMutableList().apply {
-                                    this[index] = device.copy(speedLimitKbps = kbps)
+                                    this[index] = device.copy(downloadLimitKbps = kbps)
+                                }
+                            },
+                            onApplyUploadLimit = { kbps ->
+                                RootController.saveDeviceUploadLimit(context, device.mac, kbps)
+                                scope.launch(Dispatchers.IO) {
+                                    RootController.setDeviceUploadLimit(iface, device.ip, kbps)
+                                }
+                                devices = devices.toMutableList().apply {
+                                    this[index] = device.copy(uploadLimitKbps = kbps)
                                 }
                             },
                             onToggleBlock = { block ->
@@ -837,7 +859,8 @@ fun RouterInAppWebViewTab(
 @Composable
 fun DeviceSlotCard(
     device: ConnectedDevice,
-    onApplyLimit: (Int) -> Unit,
+    onApplyDownloadLimit: (Int) -> Unit,
+    onApplyUploadLimit: (Int) -> Unit,
     onToggleBlock: (Boolean) -> Unit,
     onRename: (String) -> Unit
 ) {
@@ -939,25 +962,49 @@ fun DeviceSlotCard(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = when (device.speedLimitKbps) {
-                    -1 -> "Speed: Unlimited (Up & Down)"
-                    0 -> "Speed: 0 kbps (No Net, Connected)"
-                    else -> "Limit: ${device.speedLimitKbps} kbps (Up & Down)"
+                text = when (device.downloadLimitKbps) {
+                    -1 -> "Download: Unlimited"
+                    0 -> "Download: 0 kbps (Paused)"
+                    else -> "Download: ${device.downloadLimitKbps} kbps"
                 },
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 color = SkyBluePrimary,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 presets.forEach { (kbps, label) ->
                     FilterChip(
-                        selected = device.speedLimitKbps == kbps,
-                        onClick = { onApplyLimit(kbps) },
-                        label = { Text(label, fontSize = 11.sp) }
+                        selected = device.downloadLimitKbps == kbps,
+                        onClick = { onApplyDownloadLimit(kbps) },
+                        label = { Text(label, fontSize = 10.sp) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = when (device.uploadLimitKbps) {
+                    -1 -> "Upload: Unlimited"
+                    0 -> "Upload: 0 kbps (Paused)"
+                    else -> "Upload: ${device.uploadLimitKbps} kbps"
+                },
+                fontSize = 12.sp,
+                color = Color(0xFF00838F),
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                presets.forEach { (kbps, label) ->
+                    FilterChip(
+                        selected = device.uploadLimitKbps == kbps,
+                        onClick = { onApplyUploadLimit(kbps) },
+                        label = { Text(label, fontSize = 10.sp) }
                     )
                 }
             }
