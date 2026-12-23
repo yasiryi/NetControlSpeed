@@ -279,7 +279,7 @@ object RootController {
         if (vendor.isNotBlank()) return vendor
 
         if (isLocallyAdministeredMac(mac)) {
-            return "Phone / Device (Private MAC)"
+            return "Mobile Device (Tap edit to name)"
         }
         return "Unknown Device"
     }
@@ -543,6 +543,25 @@ object RootController {
             val name = prefs.getString("name_$mac", "Blocked Device") ?: "Blocked Device"
             mac to name
         }
+    }
+
+
+    fun saveCustomDeviceName(context: Context, mac: String, customName: String) {
+        val cleanMac = mac.trim().uppercase()
+        if (!cleanMac.contains(":")) return
+        val prefs = context.getSharedPreferences("custom_device_names_prefs", Context.MODE_PRIVATE)
+        val trimmed = customName.trim()
+        if (trimmed.isBlank()) {
+            prefs.edit().remove(cleanMac).apply()
+        } else {
+            prefs.edit().putString(cleanMac, trimmed).apply()
+        }
+    }
+
+    fun getCustomDeviceName(context: Context, mac: String): String {
+        val cleanMac = mac.trim().uppercase()
+        val prefs = context.getSharedPreferences("custom_device_names_prefs", Context.MODE_PRIVATE)
+        return prefs.getString(cleanMac, "") ?: ""
     }
 
 }

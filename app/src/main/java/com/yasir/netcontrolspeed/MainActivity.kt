@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -205,7 +206,9 @@ fun NetControlSpeedScreen() {
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)
                         }
-                        dev.copy(isBlocked = isBlk)
+                        val customName = RootController.getCustomDeviceName(context, dev.mac)
+                        val displayName = if (customName.isNotBlank()) customName else dev.deviceName
+                        dev.copy(deviceName = displayName, isBlocked = isBlk)
                     }
                     Triple(detected, gw, list)
                 }
@@ -553,6 +556,12 @@ fun NetControlSpeedScreen() {
                                 devices = devices.toMutableList().apply {
                                     this[index] = device.copy(isBlocked = block)
                                 }
+                            },
+                            onRename = { newName ->
+                                RootController.saveCustomDeviceName(context, device.mac, newName)
+                                devices = devices.toMutableList().apply {
+                                    this[index] = device.copy(deviceName = newName.ifBlank { device.deviceName })
+                                }
                             }
                         )
                     }
@@ -827,9 +836,43 @@ fun RouterInAppWebViewTab(
 fun DeviceSlotCard(
     device: ConnectedDevice,
     onApplyLimit: (Int) -> Unit,
-    onToggleBlock: (Boolean) -> Unit
+    onToggleBlock: (Boolean) -> Unit,
+    onRename: (String) -> Unit
 ) {
     val presets = listOf(0 to "Full", 128 to "128k", 256 to "256k", 512 to "512k", 1024 to "1M")
+    var showRenameDialog by remember { mutableStateOf(false) }
+    if (showRenameDialog) {
+        var nameInput by remember { mutableStateOf(device.deviceName) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Set Device Name", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("MAC: ${device.mac}", fontSize = 12.sp, color = Color.Gray)
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Custom Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onRename(nameInput.trim())
+                    showRenameDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -843,13 +886,26 @@ fun DeviceSlotCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = device.deviceName,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF0277BD),
-                        maxLines = 1
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = device.deviceName,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0277BD),
+                            maxLines = 1
+                        )
+                        IconButton(
+                            onClick = { showRenameDialog = true },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Rename Device",
+                                tint = SkyBluePrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
                     Text(device.ip, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF01579B))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("MAC: ${device.mac}", fontSize = 12.sp, color = Color.Gray)
