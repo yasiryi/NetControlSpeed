@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +39,107 @@ class MainActivity : ComponentActivity() {
                     surface = SkyBlueCard
                 )
             ) {
-                NetControlSpeedScreen()
+                var isRootGranted by remember { mutableStateOf(false) }
+
+                if (!isRootGranted) {
+                    RootPermissionGateScreen(
+                        onRootGranted = { isRootGranted = true }
+                    )
+                } else {
+                    NetControlSpeedScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RootPermissionGateScreen(onRootGranted: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("اگلے اسٹیپ پر جانے کے لیے پہلے روٹ پرمیشن دینا ضروری ہے") }
+    var isError by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SkyBlueLight)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = SkyBlueCard),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Root Required",
+                    tint = SkyBluePrimary,
+                    modifier = Modifier.size(56.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Net Control Speed",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF01579B)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = message,
+                    fontSize = 14.sp,
+                    color = if (isError) Color(0xFFC62828) else Color.Gray,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+                Button(
+                    onClick = {
+                        checking = true
+                        isError = false
+                        message = "روٹ پرمیشن چیک ہو رہی ہے..."
+                        scope.launch {
+                            val granted = withContext(Dispatchers.IO) {
+                                RootController.isRootAvailable()
+                            }
+                            checking = false
+                            if (granted) {
+                                onRootGranted()
+                            } else {
+                                isError = true
+                                message = "روٹ پرمیشن نہیں ملی! براہِ کرم Magisk/Superuser میں Allow کریں اور دوبارہ دبائیں۔"
+                            }
+                        }
+                    },
+                    enabled = !checking,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary)
+                ) {
+                    if (checking) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            text = "Grant Root Permission",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
             }
         }
     }
@@ -49,24 +151,22 @@ fun NetControlSpeedScreen() {
     val scope = rememberCoroutineScope()
     var iface by remember { mutableStateOf("ap0") }
     var devices by remember { mutableStateOf(listOf<ConnectedDevice>()) }
-    var statusText by remember { mutableStateOf("स्कैन करने के लिए Refresh दबाएं") }
+    var statusText by remember { mutableStateOf("اسکین کرنے کے لیے Refresh دبائیں") }
 
     fun refreshDevices() {
         scope.launch {
-            statusText = "डिवाइस स्कैन हो रहे हैं..."
+            statusText = "ڈیوائس اسکین ہو رہے ہیں..."
             val result = withContext(Dispatchers.IO) {
-                val hasRoot = RootController.isRootAvailable()
-                if (!hasRoot) return@withContext Triple(false, "ap0", emptyList<ConnectedDevice>())
                 val detected = RootController.detectHotspotInterface()
                 val list = RootController.getConnectedDevices(detected)
-                Triple(true, detected, list)
+                detected to list
             }
-            iface = result.second
-            devices = result.third
-            statusText = when {
-                !result.first -> "Root Access नहीं मिला!"
-                result.third.isEmpty() -> "कोई डिवाइस कनेक्ट नहीं मिला ($iface)"
-                else -> "${result.third.size} डिवाइस जुड़े हैं ($iface)"
+            iface = result.first
+            devices = result.second
+            statusText = if (result.second.isEmpty()) {
+                "کوئی ڈیوائس کنیکٹ نہیں ملا ($iface)"
+            } else {
+                "${result.second.size} ڈیوائس جڑے ہیں ($iface)"
             }
         }
     }
@@ -99,7 +199,9 @@ fun NetControlSpeedScreen() {
                 colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -109,7 +211,7 @@ fun NetControlSpeedScreen() {
                             RootController.resetAll(iface)
                             withContext(Dispatchers.Main) {
                                 devices = devices.map { it.copy(speedLimitKbps = 0, isBlocked = false) }
-                                statusText = "सभी लिमिट रीसेट हो गईं"
+                                statusText = "تمام لمٹ ری سیٹ ہو گئیں"
                             }
                         }
                     }) {
