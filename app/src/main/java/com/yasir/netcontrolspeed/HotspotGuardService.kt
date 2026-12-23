@@ -107,7 +107,7 @@ class HotspotGuardService : Service() {
         return builder
             .setContentTitle("Net Control Speed Active")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_tether_wifi)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(pendingOpen)
             .setOngoing(true)
             .build()
