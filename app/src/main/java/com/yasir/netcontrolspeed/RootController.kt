@@ -334,22 +334,39 @@ object RootController {
             }
         }
 
-        // Source 1: DHCP leases files ONLY for Hotspot tab (prevents hotspot devices leaking into Wi-Fi tab)
+        // Source 1: Comprehensive DHCP leases & Android Tethering dumpsys for Hotspot tab
         if (isHotspotIface) {
-            val leaseFiles = listOf(
-                "/data/misc/dhcp/dnsmasq.leases",
-                "/data/misc/dhcp/dnsmasq.leases.old",
-                "/data/vendor/var/run/hostapd.leases",
-                "/data/misc/apexdata/com.android.tethering/misc/dhcp/dnsmasq.leases"
-            )
-            for (path in leaseFiles) {
-                val leaseOut = runSu("cat $path 2>/dev/null")
-                for (line in leaseOut.lines()) {
-                    val parts = line.trim().split(Regex("\\s+"))
-                    if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
-                        val host = parts.getOrNull(3) ?: ""
-                        addDevice(parts[2], parts[1], host)
+            val namesByMac = mutableMapOf<String, String>()
+            val leaseCmd = "cat /data/misc/dhcp/*.leases /data/misc/dhcp/dnsmasq.leases* /data/misc/apexdata/com.android.tethering/misc/dhcp/* /data/vendor/var/run/hostapd.leases /data/vendor/dhcp/* /data/misc/tethering/* 2>/dev/null"
+            val leaseOut = runSu(leaseCmd)
+            for (line in leaseOut.lines()) {
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
+                    val macKey = parts[1].trim().uppercase()
+                    val ipKey = parts[2].trim()
+                    val host = parts.getOrNull(3)?.trim() ?: ""
+                    if (host.isNotBlank() && host != "*" && !host.equals("unknown", ignoreCase = true) && host != ipKey) {
+                        namesByMac[macKey] = host
+                        namesByIp[ipKey] = host
                     }
+                    addDevice(ipKey, macKey, namesByMac[macKey] ?: namesByIp[ipKey] ?: "")
+                }
+            }
+            // Also parse Android settings/tethering hostname mappings from dumpsys
+            val dumpOut = runSu("dumpsys tethering 2>/dev/null; dumpsys wifi 2>/dev/null | grep -iE 'client|hostname|lease|station' | head -n 80")
+            val ipRegex = Regex("((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)")
+            val macRegex = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+            for (line in dumpOut.lines()) {
+                val mMac = macRegex.find(line)?.value?.uppercase() ?: continue
+                val mIp = ipRegex.find(line)?.value ?: ""
+                val hostMatch = Regex("(?:hostname|name|deviceName)[=:\\s]+['\"]?([A-Za-z0-9._-]+)['\"]?", RegexOption.IGNORE_CASE).find(line)
+                val host = hostMatch?.groupValues?.getOrNull(1)?.trim() ?: ""
+                if (host.isNotBlank() && host != "*" && !host.equals("unknown", ignoreCase = true) && !host.equals("null", ignoreCase = true)) {
+                    namesByMac[mMac] = host
+                    if (mIp.isNotBlank()) namesByIp[mIp] = host
+                }
+                if (mIp.isNotBlank()) {
+                    addDevice(mIp, mMac, namesByMac[mMac] ?: namesByIp[mIp] ?: "")
                 }
             }
         }
