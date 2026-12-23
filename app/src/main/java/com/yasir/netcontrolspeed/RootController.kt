@@ -28,23 +28,51 @@ object RootController {
     fun isRootAvailable(): Boolean = runSu("id").contains("uid=0")
 
     fun detectHotspotInterface(): String {
-        val output = runSu("ip link | grep -E 'ap0|wlan1|swlan0' | head -n 1")
+        val output = runSu("ip link | grep -E 'ap0|wlan1|swlan0|rndis0' | head -n 1")
         return when {
             output.contains("ap0") -> "ap0"
             output.contains("wlan1") -> "wlan1"
             output.contains("swlan0") -> "swlan0"
+            output.contains("rndis0") -> "rndis0"
             else -> "ap0"
         }
     }
 
     fun detectWifiInterface(): String {
-        val output = runSu("ip route show default | awk '/dev/ {print \$5}' | head -n 1")
-        return if (output.isNotBlank() && !output.contains("rmnet")) output.trim() else "wlan0"
+        val output = runSu("ip -4 addr show up | awk '/^[0-9]+: (wlan|eth|wifi)/ {print \$2}' | tr -d ':' | head -n 1")
+        if (output.isNotBlank()) return output.trim()
+        val routeOut = runSu("ip route show default | awk '/dev/ {print \$5}' | head -n 1")
+        return if (routeOut.isNotBlank() && !routeOut.contains("rmnet")) routeOut.trim() else "wlan0"
     }
 
     fun getGatewayIp(iface: String): String {
         val out = runSu("ip route show dev $iface | awk '/default/ {print \$3}' | head -n 1")
-        return out.trim()
+        if (out.isNotBlank()) return out.trim()
+        val fallback = runSu("ip route show | awk '/default/ && !/rmnet/ {print \$3}' | head -n 1")
+        return fallback.trim()
+    }
+
+    private fun getInterfaceSubnetPrefix(iface: String): String {
+        val ipOut = runSu("ip -4 addr show dev $iface | awk '/inet / {print \$2}' | cut -d/ -f1 | head -n 1").trim()
+        if (ipOut.contains(".")) {
+            val parts = ipOut.split(".")
+            if (parts.size == 4) return "${parts[0]}.${parts[1]}.${parts[2]}"
+        }
+        val gw = getGatewayIp(iface)
+        if (gw.contains(".")) {
+            val parts = gw.split(".")
+            if (parts.size == 4) return "${parts[0]}.${parts[1]}.${parts[2]}"
+        }
+        return ""
+    }
+
+    // Fast parallel subnet ping sweep to populate the ARP / ip neigh table
+    fun scanSubnetWithPing(iface: String) {
+        val prefix = getInterfaceSubnetPrefix(iface)
+        if (prefix.isBlank()) return
+        // Ping .1 to .254 in parallel with short timeout so it finishes in ~1-2 seconds
+        val cmd = "for i in \$(seq 1 254); do (ping -c 1 -W 1 $prefix.\$i >/dev/null 2>&1 &); done; wait"
+        runSu(cmd)
     }
 
     // Non-root automatic router gateway detection for ANY Wi-Fi router
@@ -73,21 +101,27 @@ object RootController {
         }
     }
 
-    fun getConnectedDevices(iface: String): List<ConnectedDevice> {
+    fun getConnectedDevices(iface: String, doPingScan: Boolean = true): List<ConnectedDevice> {
+        if (doPingScan) {
+            scanSubnetWithPing(iface)
+        }
         val output = runSu("ip neigh show dev $iface")
+        val fallbackOutput = if (output.isBlank()) runSu("ip neigh show") else output
+        val seen = mutableSetOf<String>()
         val devices = mutableListOf<ConnectedDevice>()
-        for (line in output.lines()) {
-            if (line.contains("lladdr") && !line.contains("FAILED")) {
-                val parts = line.split("\\s+".toRegex())
+        for (line in fallbackOutput.lines()) {
+            if (line.contains("lladdr") && !line.contains("FAILED") && !line.contains("INCOMPLETE")) {
+                val parts = line.trim().split("\\s+".toRegex())
                 val ip = parts.getOrNull(0) ?: continue
                 val lladdrIdx = parts.indexOf("lladdr")
                 val mac = if (lladdrIdx != -1) parts.getOrNull(lladdrIdx + 1) ?: "Unknown" else "Unknown"
-                if (ip.contains(".")) {
+                if (ip.contains(".") && !seen.contains(ip)) {
+                    seen.add(ip)
                     devices.add(ConnectedDevice(ip = ip, mac = mac))
                 }
             }
         }
-        return devices
+        return devices.sortedBy { it.ip.substringAfterLast(".").toIntOrNull() ?: 0 }
     }
 
     fun initTrafficControl(iface: String) {
