@@ -597,14 +597,39 @@ fun DeviceSlotCard(
         colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            val context = LocalContext.current
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = device.deviceName,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF0277BD),
+                        maxLines = 1
+                    )
                     Text(device.ip, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF01579B))
-                    Text("MAC: ${device.mac}", fontSize = 12.sp, color = Color.Gray)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("MAC: ${device.mac}", fontSize = 12.sp, color = Color.Gray)
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", device.mac))
+                                Toast.makeText(context, "MAC copied: ${device.mac}", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Copy MAC",
+                                tint = SkyBluePrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (device.isBlocked) "Blocked" else "Active", fontSize = 12.sp)

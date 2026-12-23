@@ -10,6 +10,7 @@ import java.net.InetAddress
 data class ConnectedDevice(
     val ip: String,
     val mac: String,
+    val deviceName: String = "Unknown Device",
     val speedLimitKbps: Int = 0,
     val isBlocked: Boolean = false
 )
@@ -28,7 +29,6 @@ object RootController {
 
     fun isRootAvailable(): Boolean = runSu("id").contains("uid=0")
 
-    // Parse "ip -4 -o addr show up" safely in Kotlin
     private fun getActiveIpv4Interfaces(): List<Pair<String, String>> {
         val out = runSu("ip -4 -o addr show up")
         val list = mutableListOf<Pair<String, String>>()
@@ -100,13 +100,11 @@ object RootController {
         return ""
     }
 
-    // Dual-engine subnet scan: Root POSIX ping + fallback Java reachability probe
     fun scanSubnetWithPing(iface: String) {
         val prefix = getInterfaceSubnetPrefix(iface)
         if (prefix.isBlank()) return
         val cmd = "i=1; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 $prefix.${'$'}i >/dev/null 2>&1 & i=${'$'}((i+1)); done; wait"
         runSu(cmd)
-        // Quick fallback check on common router/hotspot IP range if shell ping is restricted
         try {
             for (host in listOf(1, 2, 100, 101, 102, 103, 104, 105)) {
                 InetAddress.getByName("$prefix.$host").isReachable(120)
@@ -115,7 +113,6 @@ object RootController {
         }
     }
 
-    // Non-root automatic router gateway detection for ANY Wi-Fi router
     fun detectRouterGatewayNoRoot(context: Context): String {
         return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -141,27 +138,59 @@ object RootController {
         }
     }
 
+    private fun resolveHostname(ip: String): String {
+        return try {
+            val host = InetAddress.getByName(ip).canonicalHostName
+            if (!host.isNullOrBlank() && host != ip) host else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun getConnectedDevices(iface: String, doPingScan: Boolean = true): List<ConnectedDevice> {
         if (doPingScan) {
             scanSubnetWithPing(iface)
         }
         val seen = mutableSetOf<String>()
+        val namesByIp = mutableMapOf<String, String>()
         val devices = mutableListOf<ConnectedDevice>()
 
-        fun addDevice(ip: String, mac: String) {
+        fun addDevice(ip: String, mac: String, hostname: String = "") {
             val cleanIp = ip.trim()
             val cleanMac = mac.trim().uppercase()
+            val cleanName = hostname.trim()
+            if (cleanName.isNotBlank() && cleanName != "*" && !cleanName.equals("unknown", ignoreCase = true)) {
+                namesByIp[cleanIp] = cleanName
+            }
             if (cleanIp.contains(".") &&
                 cleanMac.contains(":") &&
                 cleanMac != "00:00:00:00:00:00" &&
                 !seen.contains(cleanIp)
             ) {
                 seen.add(cleanIp)
-                devices.add(ConnectedDevice(ip = cleanIp, mac = cleanMac))
+                val finalName = namesByIp[cleanIp] ?: resolveHostname(cleanIp).ifBlank { "Unknown Device" }
+                devices.add(ConnectedDevice(ip = cleanIp, mac = cleanMac, deviceName = finalName))
             }
         }
 
-        // Source 1: ip neigh show (specific interface + all interfaces)
+        // Source 1: Common Android hotspot DHCP leases files (checked first to grab device names)
+        val leaseFiles = listOf(
+            "/data/misc/dhcp/dnsmasq.leases",
+            "/data/vendor/var/run/hostapd.leases"
+        )
+        for (path in leaseFiles) {
+            val leaseOut = runSu("cat $path 2>/dev/null")
+            for (line in leaseOut.lines()) {
+                val parts = line.trim().split(Regex("\\s+"))
+                // dnsmasq.leases format: <timestamp> <mac> <ip> <hostname> <client-id>
+                if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
+                    val host = parts.getOrNull(3) ?: ""
+                    addDevice(parts[2], parts[1], host)
+                }
+            }
+        }
+
+        // Source 2: ip neigh show (specific interface + all interfaces)
         val neighIface = runSu("ip neigh show dev $iface")
         val neighAll = if (neighIface.isBlank()) runSu("ip neigh show") else "$neighIface\n${runSu("ip neigh show")}"
         for (line in neighAll.lines()) {
@@ -174,29 +203,12 @@ object RootController {
             }
         }
 
-        // Source 2: /proc/net/arp
+        // Source 3: /proc/net/arp
         val arpOut = runSu("cat /proc/net/arp")
         for (line in arpOut.lines().drop(1)) {
             val parts = line.trim().split(Regex("\\s+"))
             if (parts.size >= 4) {
                 addDevice(parts[0], parts[3])
-            }
-        }
-
-        // Source 3: Common Android hotspot DHCP leases files
-        val leaseFiles = listOf(
-            "/data/misc/dhcp/dnsmasq.leases",
-            "/data/misc/dhcp/dnsmasq.pid",
-            "/data/vendor/var/run/hostapd.leases"
-        )
-        for (path in leaseFiles) {
-            val leaseOut = runSu("cat $path 2>/dev/null")
-            for (line in leaseOut.lines()) {
-                val parts = line.trim().split(Regex("\\s+"))
-                // Typical dnsmasq.leases format: <timestamp> <mac> <ip> <hostname> <client-id>
-                if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
-                    addDevice(parts[2], parts[1])
-                }
             }
         }
 
