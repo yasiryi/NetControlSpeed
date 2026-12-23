@@ -100,14 +100,22 @@ object RootController {
         return ""
     }
 
+    // Auto-tuned batch size based on device CPU cores so the phone never hangs or lags
+    private fun getOptimalBatchSize(): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        return (cores * 4).coerceIn(12, 32)
+    }
+
     fun scanSubnetWithPing(iface: String) {
         val prefix = getInterfaceSubnetPrefix(iface)
         if (prefix.isBlank()) return
-        val cmd = "i=1; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 -I $iface $prefix.${'$'}i >/dev/null 2>&1 & i=${'$'}((i+1)); done; wait"
+        val batchSize = getOptimalBatchSize()
+        // Run pings in safe CPU-scaled batches instead of spawning 254 processes at once
+        val cmd = "i=1; c=0; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 -I $iface $prefix.${'$'}i >/dev/null 2>&1 & c=${'$'}((c+1)); if [ ${'$'}c -ge $batchSize ]; then wait; c=0; fi; i=${'$'}((i+1)); done; wait"
         runSu(cmd)
         try {
             for (host in listOf(1, 2, 100, 101, 102, 103, 104, 105)) {
-                InetAddress.getByName("$prefix.$host").isReachable(120)
+                InetAddress.getByName("$prefix.$host").isReachable(100)
             }
         } catch (_: Exception) {
         }
@@ -374,17 +382,40 @@ object RootController {
         }
     }
 
+    fun kickFromHotspot(mac: String) {
+        val cleanMac = mac.trim().lowercase()
+        if (!cleanMac.contains(":")) return
+        val ifaces = listOf("ap0", "ap_br_ap0", "swlan0", "wlan1", "wlan2", "softap0")
+        val ctrlDirs = listOf("/data/vendor/wifi/hostapd/ctrl", "/data/misc/wifi/hostapd", "/var/run/hostapd")
+        for (ifc in ifaces) {
+            runSu("hostapd_cli -i $ifc deauthenticate $cleanMac 2>/dev/null")
+            runSu("hostapd_cli -i $ifc disassociate $cleanMac 2>/dev/null")
+            for (dir in ctrlDirs) {
+                runSu("hostapd_cli -p $dir -i $ifc deauthenticate $cleanMac 2>/dev/null")
+                runSu("hostapd_cli -p $dir -i $ifc disassociate $cleanMac 2>/dev/null")
+            }
+        }
+    }
+
     fun setDeviceBlocked(ip: String, mac: String, block: Boolean) {
         val cleanMac = mac.trim().uppercase()
         if (block) {
-            // Block by MAC address so changing IP or refreshing doesn't bypass it
+            // 1. Force disconnect (deauth/disassoc) from hotspot if hostapd_cli is available
             if (cleanMac.contains(":")) {
+                kickFromHotspot(cleanMac)
+                // Add to hostapd deny_mac if supported
+                runSu("hostapd_cli -i ap0 set deny_mac_file /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
+                runSu("grep -qxF '${cleanMac.lowercase()}' /data/local/tmp/netcontrol_deny.mac 2>/dev/null || echo '${cleanMac.lowercase()}' >> /data/local/tmp/netcontrol_deny.mac")
+                runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
+                runSu("hostapd_cli -i ap0 deny_mac ${cleanMac.lowercase()} 2>/dev/null")
+
+                // 2. Block by MAC address in iptables (FORWARD & INPUT)
                 runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
                 runSu("iptables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP")
                 runSu("iptables -D INPUT -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
                 runSu("iptables -I INPUT 1 -m mac --mac-source $cleanMac -j DROP")
             }
-            // Also block by IP (both IPv4 forward/input/output) and try flushing conntrack
+            // 3. Also block by IP and flush active connections
             if (ip.contains(".")) {
                 runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
                 runSu("iptables -I FORWARD 1 -s $ip -j DROP")
@@ -394,13 +425,14 @@ object RootController {
                 runSu("iptables -I INPUT 1 -s $ip -j DROP")
                 runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
                 runSu("iptables -I OUTPUT 1 -d $ip -j DROP")
-                // Kill active connections immediately if conntrack is available
                 runSu("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null")
+                runSu("ip neigh replace $ip lladdr 00:00:00:00:00:00 nud failed 2>/dev/null")
             }
-            // Re-enable ip_forward check is untouched, force drop via raw/filter if hotspot
-            runSu("ip neigh replace $ip lladdr 00:00:00:00:00:00 nud failed 2>/dev/null")
         } else {
             if (cleanMac.contains(":")) {
+                // Remove from hostapd deny list
+                runSu("sed -i '/${cleanMac.lowercase()}/d' /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
+                runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
                 runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
                 runSu("iptables -D INPUT -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
             }
