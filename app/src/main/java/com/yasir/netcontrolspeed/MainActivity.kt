@@ -23,7 +23,9 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -175,6 +177,10 @@ fun NetControlSpeedScreen() {
     var routerIpNoRoot by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf(listOf<ConnectedDevice>()) }
     var statusText by remember { mutableStateOf("Tap Refresh to scan devices") }
+    var showBlockedDialog by remember { mutableStateOf(false) }
+    var blockedList by remember { mutableStateOf(RootController.getBlockedDevicesList(context)) }
+    var manualMacInput by remember { mutableStateOf("") }
+    var manualNameInput by remember { mutableStateOf("") }
 
     fun refreshDevices(tab: Int = selectedTab) {
         if (tab == 2) {
@@ -190,7 +196,14 @@ fun NetControlSpeedScreen() {
                     RootController.detectWifiInterface()
                 }
                 val gw = if (tab == 1) RootController.getGatewayIp(detected) else ""
-                val list = RootController.getConnectedDevices(detected)
+                val blockedMacs = RootController.getBlockedMacs(context)
+                val list = RootController.getConnectedDevices(detected).map { dev ->
+                    val isBlk = blockedMacs.contains(dev.mac.trim().uppercase())
+                    if (isBlk) {
+                        RootController.setDeviceBlocked(dev.ip, dev.mac, true)
+                    }
+                    dev.copy(isBlocked = isBlk)
+                }
                 Triple(detected, gw, list)
             }
             iface = result.first
@@ -212,6 +225,199 @@ fun NetControlSpeedScreen() {
 
     LaunchedEffect(selectedTab) { refreshDevices(selectedTab) }
 
+    if (showBlockedDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockedDialog = false },
+            title = {
+                Text(
+                    text = "Blocked Devices (${blockedList.size})",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF01579B)
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Add New MAC Address form
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Add MAC to Auto-Block",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF01579B)
+                            )
+                            OutlinedTextField(
+                                value = manualMacInput,
+                                onValueChange = { manualMacInput = it },
+                                label = { Text("MAC (AA:BB:CC:DD:EE:FF)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = manualNameInput,
+                                onValueChange = { manualNameInput = it },
+                                label = { Text("Device Name (Optional)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    val normalizedMac = manualMacInput.trim().replace("-", ":").uppercase()
+                                    val macRegex = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
+                                    if (!macRegex.matches(normalizedMac)) {
+                                        Toast.makeText(
+                                            context,
+                                            "Enter valid MAC (e.g. AA:BB:CC:DD:EE:FF)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        val finalName = manualNameInput.trim().ifBlank { "Manual Block" }
+                                        RootController.saveBlockedDeviceInfo(context, normalizedMac, finalName, true)
+                                        scope.launch(Dispatchers.IO) {
+                                            val matchedIp = devices.firstOrNull {
+                                                it.mac.equals(normalizedMac, ignoreCase = true)
+                                            }?.ip ?: ""
+                                            RootController.setDeviceBlocked(matchedIp, normalizedMac, true)
+                                        }
+                                        blockedList = RootController.getBlockedDevicesList(context)
+                                        devices = devices.map { dev ->
+                                            if (dev.mac.equals(normalizedMac, ignoreCase = true)) {
+                                                dev.copy(isBlocked = true)
+                                            } else dev
+                                        }
+                                        manualMacInput = ""
+                                        manualNameInput = ""
+                                        Toast.makeText(context, "Added & Blocked: $normalizedMac", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                                contentPadding = PaddingValues(vertical = 6.dp)
+                            ) {
+                                Text("Add & Block MAC", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (blockedList.isEmpty()) {
+                        Text(
+                            text = "No blocked MAC addresses saved yet.",
+                            color = Color.Gray,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                        itemsIndexed(blockedList) { _, item ->
+                            val (mac, name) = item
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = SkyBlueLight)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = name,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF01579B),
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "MAC: $mac",
+                                            fontSize = 11.sp,
+                                            color = Color.DarkGray
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", mac))
+                                                Toast.makeText(context, "MAC copied: $mac", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy MAC",
+                                                tint = SkyBluePrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                RootController.saveBlockedDeviceInfo(context, mac, name, false)
+                                                scope.launch(Dispatchers.IO) {
+                                                    RootController.setDeviceBlocked("", mac, false)
+                                                }
+                                                blockedList = RootController.getBlockedDevicesList(context)
+                                                devices = devices.map { dev ->
+                                                    if (dev.mac.equals(mac, ignoreCase = true)) dev.copy(isBlocked = false) else dev
+                                                }
+                                                Toast.makeText(context, "Unblocked: $name", Toast.LENGTH_SHORT).show()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Unblock", fontSize = 11.sp, color = Color(0xFFC62828))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBlockedDialog = false }) {
+                    Text("Close")
+                }
+            },
+            dismissButton = {
+                if (blockedList.isNotEmpty()) {
+                    TextButton(onClick = {
+                        val toClear = blockedList
+                        RootController.clearAllBlockedMacs(context)
+                        scope.launch(Dispatchers.IO) {
+                            toClear.forEach { (mac, _) ->
+                                RootController.setDeviceBlocked("", mac, false)
+                            }
+                        }
+                        blockedList = emptyList()
+                        devices = devices.map { it.copy(isBlocked = false) }
+                        Toast.makeText(context, "All devices unblocked", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Text("Clear All", color = Color(0xFFC62828))
+                    }
+                }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             Column {
@@ -219,6 +425,12 @@ fun NetControlSpeedScreen() {
                     title = { Text("Net Control Speed", color = Color.White, fontWeight = FontWeight.Bold) },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = SkyBluePrimary),
                     actions = {
+                        IconButton(onClick = {
+                            blockedList = RootController.getBlockedDevicesList(context)
+                            showBlockedDialog = true
+                        }) {
+                            Icon(Icons.Default.Settings, contentDescription = "Blocked List", tint = Color.White)
+                        }
                         IconButton(onClick = { refreshDevices() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
                         }
@@ -296,9 +508,11 @@ fun NetControlSpeedScreen() {
                         OutlinedButton(onClick = {
                             scope.launch(Dispatchers.IO) {
                                 RootController.resetAll(iface)
+                                RootController.clearAllBlockedMacs(context)
+                                blockedList = emptyList()
                                 withContext(Dispatchers.Main) {
                                     devices = devices.map { it.copy(speedLimitKbps = 0, isBlocked = false) }
-                                    statusText = "All limits reset ($iface)"
+                                    statusText = "All limits & blocks reset ($iface)"
                                 }
                             }
                         }) {
@@ -321,8 +535,10 @@ fun NetControlSpeedScreen() {
                                 }
                             },
                             onToggleBlock = { block ->
+                                RootController.saveBlockedDeviceInfo(context, device.mac, device.deviceName, block)
+                                blockedList = RootController.getBlockedDevicesList(context)
                                 scope.launch(Dispatchers.IO) {
-                                    RootController.setDeviceBlocked(device.ip, block)
+                                    RootController.setDeviceBlocked(device.ip, device.mac, block)
                                 }
                                 devices = devices.toMutableList().apply {
                                     this[index] = device.copy(isBlocked = block)

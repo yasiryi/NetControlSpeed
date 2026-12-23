@@ -374,18 +374,67 @@ object RootController {
         }
     }
 
-    fun setDeviceBlocked(ip: String, block: Boolean) {
+    fun setDeviceBlocked(ip: String, mac: String, block: Boolean) {
+        val cleanMac = mac.trim().uppercase()
         if (block) {
-            runSu("iptables -I FORWARD -s $ip -j DROP")
-            runSu("iptables -I FORWARD -d $ip -j DROP")
-            runSu("iptables -I INPUT -s $ip -j DROP")
-            runSu("iptables -I OUTPUT -d $ip -j DROP")
+            // Block by MAC address so changing IP or refreshing doesn't bypass it
+            if (cleanMac.contains(":")) {
+                runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
+                runSu("iptables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP")
+                runSu("iptables -D INPUT -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
+                runSu("iptables -I INPUT 1 -m mac --mac-source $cleanMac -j DROP")
+            }
+            // Also block by IP (both IPv4 forward/input/output) and try flushing conntrack
+            if (ip.contains(".")) {
+                runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
+                runSu("iptables -I FORWARD 1 -s $ip -j DROP")
+                runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
+                runSu("iptables -I FORWARD 1 -d $ip -j DROP")
+                runSu("iptables -D INPUT -s $ip -j DROP 2>/dev/null")
+                runSu("iptables -I INPUT 1 -s $ip -j DROP")
+                runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
+                runSu("iptables -I OUTPUT 1 -d $ip -j DROP")
+                // Kill active connections immediately if conntrack is available
+                runSu("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null")
+            }
+            // Re-enable ip_forward check is untouched, force drop via raw/filter if hotspot
+            runSu("ip neigh replace $ip lladdr 00:00:00:00:00:00 nud failed 2>/dev/null")
         } else {
-            runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
-            runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
-            runSu("iptables -D INPUT -s $ip -j DROP 2>/dev/null")
-            runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
+            if (cleanMac.contains(":")) {
+                runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
+                runSu("iptables -D INPUT -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
+            }
+            if (ip.contains(".")) {
+                runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
+                runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
+                runSu("iptables -D INPUT -s $ip -j DROP 2>/dev/null")
+                runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
+                runSu("ip neigh del $ip 2>/dev/null")
+            }
         }
+    }
+
+    fun getBlockedMacs(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
+        return prefs.getStringSet("blocked_macs", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveBlockedMac(context: Context, mac: String, block: Boolean) {
+        val cleanMac = mac.trim().uppercase()
+        if (!cleanMac.contains(":")) return
+        val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
+        val current = prefs.getStringSet("blocked_macs", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (block) {
+            current.add(cleanMac)
+        } else {
+            current.remove(cleanMac)
+        }
+        prefs.edit().putStringSet("blocked_macs", current).apply()
+    }
+
+    fun clearAllBlockedMacs(context: Context) {
+        val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
+        prefs.edit().remove("blocked_macs").apply()
     }
 
     fun resetAll(iface: String) {
@@ -438,6 +487,30 @@ object RootController {
             return "Wi-Fi Router Signal"
         }
         return "Wi-Fi Network"
+    }
+
+
+    fun saveBlockedDeviceInfo(context: Context, mac: String, name: String, block: Boolean) {
+        val cleanMac = mac.trim().uppercase()
+        if (!cleanMac.contains(":")) return
+        saveBlockedMac(context, cleanMac, block)
+        val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        if (block) {
+            editor.putString("name_$cleanMac", name.ifBlank { "Unknown Device" })
+        } else {
+            editor.remove("name_$cleanMac")
+        }
+        editor.apply()
+    }
+
+    fun getBlockedDevicesList(context: Context): List<Pair<String, String>> {
+        val prefs = context.getSharedPreferences("blocked_devices_prefs", Context.MODE_PRIVATE)
+        val macs = getBlockedMacs(context)
+        return macs.sorted().map { mac ->
+            val name = prefs.getString("name_$mac", "Blocked Device") ?: "Blocked Device"
+            mac to name
+        }
     }
 
 }
