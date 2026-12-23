@@ -243,6 +243,20 @@ fun NetControlSpeedScreen() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("app_state_prefs", Context.MODE_PRIVATE)
+        val isFreshInstall = !prefs.getBoolean("initialized_v35", false)
+        if (isFreshInstall) {
+            withContext(Dispatchers.IO) {
+                val activeHotspot = RootController.detectHotspotInterface()
+                RootController.resetAll(activeHotspot)
+            }
+            RootController.clearAllBlockedMacs(context)
+            RootController.clearAllSpeedLimits(context)
+            prefs.edit().putBoolean("initialized_v35", true).apply()
+        }
+        HotspotGuardService.start(context)
+    }
     LaunchedEffect(selectedTab) { refreshDevices(selectedTab) }
 
     if (showBlockedDialog) {
@@ -425,6 +439,7 @@ fun NetControlSpeedScreen() {
                     val toClear = blockedList
                     RootController.clearAllBlockedMacs(context)
                     RootController.clearAllSpeedLimits(context)
+                    HotspotGuardService.stop(context)
                     scope.launch(Dispatchers.IO) {
                         if (iface.isNotBlank()) {
                             RootController.resetAll(iface)
