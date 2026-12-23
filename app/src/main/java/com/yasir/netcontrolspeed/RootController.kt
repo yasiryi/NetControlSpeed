@@ -334,10 +334,10 @@ object RootController {
             }
         }
 
-        // Source 1: Comprehensive DHCP leases & Android Tethering dumpsys for Hotspot tab
+        val namesByMac = mutableMapOf<String, String>()
+        // Source 1: Deep Auto-Detect DHCP leases & Android Tethering/Wi-Fi/Connectivity dumpsys for Hotspot tab
         if (isHotspotIface) {
-            val namesByMac = mutableMapOf<String, String>()
-            val leaseCmd = "cat /data/misc/dhcp/*.leases /data/misc/dhcp/dnsmasq.leases* /data/misc/apexdata/com.android.tethering/misc/dhcp/* /data/vendor/var/run/hostapd.leases /data/vendor/dhcp/* /data/misc/tethering/* 2>/dev/null"
+            val leaseCmd = "for f in /data/misc/dhcp/*.leases /data/misc/dhcp/dnsmasq.leases* /data/misc/apexdata/com.android.tethering/misc/dhcp/* /data/vendor/var/run/hostapd.leases /data/vendor/dhcp/* /data/misc/tethering/* /data/misc/wifi/softap* /data/vendor/wifi/*leases*; do [ -f \"$f\" ] && cat \"$f\" 2>/dev/null; done; find /data/misc /data/vendor -maxdepth 4 -iname '*lease*' -o -iname '*dhcp*' 2>/dev/null | head -n 20 | xargs -r grep -hE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' 2>/dev/null"
             val leaseOut = runSu(leaseCmd)
             for (line in leaseOut.lines()) {
                 val parts = line.trim().split(Regex("\\s+"))
@@ -352,16 +352,16 @@ object RootController {
                     addDevice(ipKey, macKey, namesByMac[macKey] ?: namesByIp[ipKey] ?: "")
                 }
             }
-            // Also parse Android settings/tethering hostname mappings from dumpsys
-            val dumpOut = runSu("dumpsys tethering 2>/dev/null; dumpsys wifi 2>/dev/null | grep -iE 'client|hostname|lease|station' | head -n 80")
+            // Deep dumpsys scan for Android Settings Hotspot client names
+            val dumpOut = runSu("dumpsys tethering 2>/dev/null; dumpsys wifi 2>/dev/null | grep -iE 'client|hostname|lease|station|softap|connected|mac|device' | head -n 120; dumpsys connectivity 2>/dev/null | grep -iE 'tether|dhcp|client' | head -n 60")
             val ipRegex = Regex("((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)")
             val macRegex = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
             for (line in dumpOut.lines()) {
                 val mMac = macRegex.find(line)?.value?.uppercase() ?: continue
                 val mIp = ipRegex.find(line)?.value ?: ""
-                val hostMatch = Regex("(?:hostname|name|deviceName)[=:\\s]+['\"]?([A-Za-z0-9._-]+)['\"]?", RegexOption.IGNORE_CASE).find(line)
+                val hostMatch = Regex("(?:hostname|hostName|deviceName|device_name|clientName|name)[=:\\s]+['\"]?([A-Za-z0-9._-]+)['\"]?", RegexOption.IGNORE_CASE).find(line)
                 val host = hostMatch?.groupValues?.getOrNull(1)?.trim() ?: ""
-                if (host.isNotBlank() && host != "*" && !host.equals("unknown", ignoreCase = true) && !host.equals("null", ignoreCase = true)) {
+                if (host.isNotBlank() && host != "*" && !host.equals("unknown", ignoreCase = true) && !host.equals("null", ignoreCase = true) && host.length >= 2) {
                     namesByMac[mMac] = host
                     if (mIp.isNotBlank()) namesByIp[mIp] = host
                 }
@@ -379,7 +379,7 @@ object RootController {
                 val ip = parts.getOrNull(0) ?: continue
                 val lladdrIdx = parts.indexOf("lladdr")
                 val mac = if (lladdrIdx != -1) parts.getOrNull(lladdrIdx + 1) ?: "" else ""
-                addDevice(ip, mac)
+                addDevice(ip, mac, namesByMac[mac.trim().uppercase()] ?: namesByIp[ip.trim()] ?: "")
             }
         }
 
@@ -390,7 +390,7 @@ object RootController {
             if (parts.size >= 6) {
                 val arpIface = parts[5].trim()
                 if (arpIface == iface) {
-                    addDevice(parts[0], parts[3])
+                    addDevice(parts[0], parts[3], namesByMac[parts[3].trim().uppercase()] ?: namesByIp[parts[0].trim()] ?: "")
                 }
             }
         }
