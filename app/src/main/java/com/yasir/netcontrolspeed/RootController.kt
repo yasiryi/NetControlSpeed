@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.wifi.WifiManager
 import java.net.Inet4Address
+import java.net.InetAddress
 
 data class ConnectedDevice(
     val ip: String,
@@ -27,35 +28,68 @@ object RootController {
 
     fun isRootAvailable(): Boolean = runSu("id").contains("uid=0")
 
-    fun detectHotspotInterface(): String {
-        val output = runSu("ip link | grep -E 'ap0|wlan1|swlan0|rndis0' | head -n 1")
-        return when {
-            output.contains("ap0") -> "ap0"
-            output.contains("wlan1") -> "wlan1"
-            output.contains("swlan0") -> "swlan0"
-            output.contains("rndis0") -> "rndis0"
-            else -> "ap0"
+    // Parse "ip -4 -o addr show up" safely in Kotlin
+    private fun getActiveIpv4Interfaces(): List<Pair<String, String>> {
+        val out = runSu("ip -4 -o addr show up")
+        val list = mutableListOf<Pair<String, String>>()
+        for (line in out.lines()) {
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size >= 4) {
+                val iface = parts[1].trimEnd(':')
+                val inetIdx = parts.indexOf("inet")
+                val ip = if (inetIdx != -1 && inetIdx + 1 < parts.size) {
+                    parts[inetIdx + 1].substringBefore("/")
+                } else ""
+                if (iface.isNotBlank() && iface != "lo" && !iface.startsWith("rmnet") && !iface.startsWith("ccmni") && !iface.startsWith("pdp") && ip.contains(".")) {
+                    list.add(iface to ip)
+                }
+            }
         }
+        return list
+    }
+
+    fun detectHotspotInterface(): String {
+        val active = getActiveIpv4Interfaces()
+        val hotspotNames = listOf("ap_br_", "ap0", "ap1", "softap", "swlan", "wlan2", "wlan1", "rndis", "tether", "bt-pan")
+        for (pattern in hotspotNames) {
+            val match = active.firstOrNull { it.first.contains(pattern, ignoreCase = true) }
+            if (match != null) return match.first
+        }
+        val nonWlan0 = active.firstOrNull { it.first != "wlan0" }
+        if (nonWlan0 != null) return nonWlan0.first
+        return active.firstOrNull()?.first ?: "ap0"
     }
 
     fun detectWifiInterface(): String {
-        val output = runSu("ip -4 addr show up | awk '/^[0-9]+: (wlan|eth|wifi)/ {print \$2}' | tr -d ':' | head -n 1")
-        if (output.isNotBlank()) return output.trim()
-        val routeOut = runSu("ip route show default | awk '/dev/ {print \$5}' | head -n 1")
-        return if (routeOut.isNotBlank() && !routeOut.contains("rmnet")) routeOut.trim() else "wlan0"
+        val active = getActiveIpv4Interfaces()
+        val wlanMatch = active.firstOrNull { it.first == "wlan0" }
+        if (wlanMatch != null) return wlanMatch.first
+        val anyWifi = active.firstOrNull { it.first.contains("wlan") || it.first.contains("eth") || it.first.contains("wifi") }
+        if (anyWifi != null) return anyWifi.first
+        return "wlan0"
     }
 
     fun getGatewayIp(iface: String): String {
-        val out = runSu("ip route show dev $iface | awk '/default/ {print \$3}' | head -n 1")
-        if (out.isNotBlank()) return out.trim()
-        val fallback = runSu("ip route show | awk '/default/ && !/rmnet/ {print \$3}' | head -n 1")
-        return fallback.trim()
+        val out = runSu("ip route show dev $iface")
+        for (line in out.lines()) {
+            if (line.startsWith("default via ")) {
+                return line.removePrefix("default via ").substringBefore(" ").trim()
+            }
+        }
+        val all = runSu("ip route show")
+        for (line in all.lines()) {
+            if (line.startsWith("default via ") && !line.contains("rmnet") && !line.contains("ccmni")) {
+                return line.removePrefix("default via ").substringBefore(" ").trim()
+            }
+        }
+        return ""
     }
 
     private fun getInterfaceSubnetPrefix(iface: String): String {
-        val ipOut = runSu("ip -4 addr show dev $iface | awk '/inet / {print \$2}' | cut -d/ -f1 | head -n 1").trim()
-        if (ipOut.contains(".")) {
-            val parts = ipOut.split(".")
+        val active = getActiveIpv4Interfaces()
+        val ip = active.firstOrNull { it.first == iface }?.second ?: ""
+        if (ip.contains(".")) {
+            val parts = ip.split(".")
             if (parts.size == 4) return "${parts[0]}.${parts[1]}.${parts[2]}"
         }
         val gw = getGatewayIp(iface)
@@ -66,13 +100,19 @@ object RootController {
         return ""
     }
 
-    // Fast parallel subnet ping sweep to populate the ARP / ip neigh table
+    // Dual-engine subnet scan: Root POSIX ping + fallback Java reachability probe
     fun scanSubnetWithPing(iface: String) {
         val prefix = getInterfaceSubnetPrefix(iface)
         if (prefix.isBlank()) return
-        // Ping .1 to .254 in parallel with short timeout so it finishes in ~1-2 seconds
-        val cmd = "for i in \$(seq 1 254); do (ping -c 1 -W 1 $prefix.\$i >/dev/null 2>&1 &); done; wait"
+        val cmd = "i=1; while [ ${'$'}i -le 254 ]; do ping -c 1 -W 1 $prefix.${'$'}i >/dev/null 2>&1 & i=${'$'}((i+1)); done; wait"
         runSu(cmd)
+        // Quick fallback check on common router/hotspot IP range if shell ping is restricted
+        try {
+            for (host in listOf(1, 2, 100, 101, 102, 103, 104, 105)) {
+                InetAddress.getByName("$prefix.$host").isReachable(120)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // Non-root automatic router gateway detection for ANY Wi-Fi router
@@ -105,22 +145,61 @@ object RootController {
         if (doPingScan) {
             scanSubnetWithPing(iface)
         }
-        val output = runSu("ip neigh show dev $iface")
-        val fallbackOutput = if (output.isBlank()) runSu("ip neigh show") else output
         val seen = mutableSetOf<String>()
         val devices = mutableListOf<ConnectedDevice>()
-        for (line in fallbackOutput.lines()) {
+
+        fun addDevice(ip: String, mac: String) {
+            val cleanIp = ip.trim()
+            val cleanMac = mac.trim().uppercase()
+            if (cleanIp.contains(".") &&
+                cleanMac.contains(":") &&
+                cleanMac != "00:00:00:00:00:00" &&
+                !seen.contains(cleanIp)
+            ) {
+                seen.add(cleanIp)
+                devices.add(ConnectedDevice(ip = cleanIp, mac = cleanMac))
+            }
+        }
+
+        // Source 1: ip neigh show (specific interface + all interfaces)
+        val neighIface = runSu("ip neigh show dev $iface")
+        val neighAll = if (neighIface.isBlank()) runSu("ip neigh show") else "$neighIface\n${runSu("ip neigh show")}"
+        for (line in neighAll.lines()) {
             if (line.contains("lladdr") && !line.contains("FAILED") && !line.contains("INCOMPLETE")) {
-                val parts = line.trim().split("\\s+".toRegex())
+                val parts = line.trim().split(Regex("\\s+"))
                 val ip = parts.getOrNull(0) ?: continue
                 val lladdrIdx = parts.indexOf("lladdr")
-                val mac = if (lladdrIdx != -1) parts.getOrNull(lladdrIdx + 1) ?: "Unknown" else "Unknown"
-                if (ip.contains(".") && !seen.contains(ip)) {
-                    seen.add(ip)
-                    devices.add(ConnectedDevice(ip = ip, mac = mac))
+                val mac = if (lladdrIdx != -1) parts.getOrNull(lladdrIdx + 1) ?: "" else ""
+                addDevice(ip, mac)
+            }
+        }
+
+        // Source 2: /proc/net/arp
+        val arpOut = runSu("cat /proc/net/arp")
+        for (line in arpOut.lines().drop(1)) {
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size >= 4) {
+                addDevice(parts[0], parts[3])
+            }
+        }
+
+        // Source 3: Common Android hotspot DHCP leases files
+        val leaseFiles = listOf(
+            "/data/misc/dhcp/dnsmasq.leases",
+            "/data/misc/dhcp/dnsmasq.pid",
+            "/data/vendor/var/run/hostapd.leases"
+        )
+        for (path in leaseFiles) {
+            val leaseOut = runSu("cat $path 2>/dev/null")
+            for (line in leaseOut.lines()) {
+                val parts = line.trim().split(Regex("\\s+"))
+                // Typical dnsmasq.leases format: <timestamp> <mac> <ip> <hostname> <client-id>
+                if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
+                    addDevice(parts[2], parts[1])
                 }
             }
         }
+
         return devices.sortedBy { it.ip.substringAfterLast(".").toIntOrNull() ?: 0 }
     }
 
