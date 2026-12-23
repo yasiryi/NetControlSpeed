@@ -147,10 +147,140 @@ object RootController {
         }
     }
 
+    private fun isLocallyAdministeredMac(mac: String): Boolean {
+        val parts = mac.split(":")
+        if (parts.isEmpty() || parts[0].length < 2) return false
+        val firstByte = parts[0].toIntOrNull(16) ?: return false
+        return (firstByte and 0x02) != 0
+    }
+
+    private fun lookupVendorByMac(mac: String): String {
+        val prefix = mac.uppercase().replace("-", ":")
+        val oui = if (prefix.length >= 8) prefix.substring(0, 8) else return ""
+        val map = mapOf(
+            // Transsion (Infinix / Tecno / itel)
+            "30:74:96" to "Infinix / Tecno",
+            "8C:DF:2C" to "Infinix / Tecno",
+            "44:01:BB" to "Infinix / Tecno",
+            "A8:6E:84" to "Infinix / Tecno",
+            // Samsung
+            "00:12:FB" to "Samsung",
+            "00:15:99" to "Samsung",
+            "00:1D:25" to "Samsung",
+            "00:21:19" to "Samsung",
+            "00:26:37" to "Samsung",
+            "10:1D:C0" to "Samsung",
+            "18:3A:2D" to "Samsung",
+            "24:4B:81" to "Samsung",
+            "34:23:BA" to "Samsung",
+            "50:01:BB" to "Samsung",
+            "5C:0A:5B" to "Samsung",
+            "78:47:1D" to "Samsung",
+            "84:25:DB" to "Samsung",
+            "94:35:0A" to "Samsung",
+            "A0:82:1F" to "Samsung",
+            "BC:14:85" to "Samsung",
+            "C4:73:1E" to "Samsung",
+            "D0:22:BE" to "Samsung",
+            "E4:40:E2" to "Samsung",
+            "F0:25:B7" to "Samsung",
+            // Xiaomi / Redmi / Poco
+            "0C:1D:AF" to "Xiaomi / Redmi",
+            "14:F6:5A" to "Xiaomi / Redmi",
+            "18:59:36" to "Xiaomi / Redmi",
+            "28:6C:07" to "Xiaomi / Redmi",
+            "34:80:B3" to "Xiaomi / Redmi",
+            "3C:BD:3E" to "Xiaomi / Redmi",
+            "50:8F:4C" to "Xiaomi / Redmi",
+            "64:09:80" to "Xiaomi / Redmi",
+            "64:CC:2E" to "Xiaomi / Redmi",
+            "78:11:DC" to "Xiaomi / Redmi",
+            "8C:BE:BE" to "Xiaomi / Redmi",
+            "9C:99:A0" to "Xiaomi / Redmi",
+            "A4:50:46" to "Xiaomi / Redmi",
+            "B0:E2:35" to "Xiaomi / Redmi",
+            "C4:0B:CB" to "Xiaomi / Redmi",
+            "D4:97:0B" to "Xiaomi / Redmi",
+            "F4:8B:32" to "Xiaomi / Redmi",
+            "F8:A4:5F" to "Xiaomi / Redmi",
+            // Oppo / Realme / OnePlus / Vivo
+            "18:87:96" to "OPPO / Realme",
+            "2C:59:8A" to "OPPO / Realme",
+            "3C:91:57" to "OPPO / Realme",
+            "70:77:81" to "OPPO / Realme",
+            "94:65:2D" to "OnePlus",
+            "AC:37:43" to "OnePlus",
+            "C0:EE:FB" to "OnePlus",
+            "00:1E:75" to "Vivo",
+            "1C:67:58" to "Vivo",
+            "5C:E8:83" to "Vivo",
+            "A0:93:47" to "Vivo",
+            // Apple
+            "00:03:93" to "Apple (iPhone/Mac)",
+            "00:1B:63" to "Apple (iPhone/Mac)",
+            "18:E7:F4" to "Apple (iPhone/Mac)",
+            "28:CF:E9" to "Apple (iPhone/Mac)",
+            "3C:15:C2" to "Apple (iPhone/Mac)",
+            "54:26:96" to "Apple (iPhone/Mac)",
+            "70:DE:E2" to "Apple (iPhone/Mac)",
+            "88:66:5A" to "Apple (iPhone/Mac)",
+            "A4:5E:60" to "Apple (iPhone/Mac)",
+            "BC:52:B7" to "Apple (iPhone/Mac)",
+            "D0:03:4B" to "Apple (iPhone/Mac)",
+            "F0:18:98" to "Apple (iPhone/Mac)",
+            // Huawei / Honor
+            "00:18:82" to "Huawei",
+            "00:25:9E" to "Huawei",
+            "04:F9:38" to "Huawei",
+            "28:31:52" to "Huawei",
+            "48:46:FB" to "Huawei",
+            "70:72:3C" to "Huawei",
+            "88:28:B3" to "Huawei",
+            "A4:DC:BE" to "Huawei",
+            // Routers (TP-Link / Tenda / D-Link / Fiberhome)
+            "00:27:19" to "TP-Link Router",
+            "14:CC:20" to "TP-Link Router",
+            "50:C7:BF" to "TP-Link Router",
+            "60:E3:27" to "TP-Link Router",
+            "C0:4A:00" to "TP-Link Router",
+            "D8:0D:17" to "TP-Link Router",
+            "F4:EC:38" to "TP-Link Router",
+            "C8:3A:35" to "Tenda Router",
+            "CC:2D:21" to "Tenda Router",
+            "00:17:9A" to "D-Link Router",
+            "1C:7E:E5" to "D-Link Router",
+            "28:10:7B" to "D-Link Router",
+            "00:0A:C2" to "FiberHome Router"
+        )
+        return map[oui] ?: ""
+    }
+
+    private fun smartDeviceName(ip: String, mac: String, gatewayIp: String, rawHost: String): String {
+        val cleanHost = rawHost.trim()
+        if (cleanHost.isNotBlank() && cleanHost != "*" && !cleanHost.equals("unknown", ignoreCase = true) && cleanHost != ip) {
+            return cleanHost
+        }
+        if (gatewayIp.isNotBlank() && ip == gatewayIp) {
+            val vendor = lookupVendorByMac(mac)
+            return if (vendor.isNotBlank()) "$vendor (Gateway)" else "Wi-Fi Router (Gateway)"
+        }
+        val rdns = resolveHostname(ip)
+        if (rdns.isNotBlank()) return rdns
+
+        val vendor = lookupVendorByMac(mac)
+        if (vendor.isNotBlank()) return vendor
+
+        if (isLocallyAdministeredMac(mac)) {
+            return "Phone / Device (Private MAC)"
+        }
+        return "Unknown Device"
+    }
+
     fun getConnectedDevices(iface: String, doPingScan: Boolean = true): List<ConnectedDevice> {
         if (doPingScan) {
             scanSubnetWithPing(iface)
         }
+        val gatewayIp = getGatewayIp(iface)
         val seen = mutableSetOf<String>()
         val namesByIp = mutableMapOf<String, String>()
         val devices = mutableListOf<ConnectedDevice>()
@@ -168,21 +298,22 @@ object RootController {
                 !seen.contains(cleanIp)
             ) {
                 seen.add(cleanIp)
-                val finalName = namesByIp[cleanIp] ?: resolveHostname(cleanIp).ifBlank { "Unknown Device" }
+                val finalName = smartDeviceName(cleanIp, cleanMac, gatewayIp, namesByIp[cleanIp] ?: "")
                 devices.add(ConnectedDevice(ip = cleanIp, mac = cleanMac, deviceName = finalName))
             }
         }
 
-        // Source 1: Common Android hotspot DHCP leases files (checked first to grab device names)
+        // Source 1: Common Android hotspot DHCP leases files (best source for real hostnames)
         val leaseFiles = listOf(
             "/data/misc/dhcp/dnsmasq.leases",
-            "/data/vendor/var/run/hostapd.leases"
+            "/data/misc/dhcp/dnsmasq.leases.old",
+            "/data/vendor/var/run/hostapd.leases",
+            "/data/misc/apexdata/com.android.tethering/misc/dhcp/dnsmasq.leases"
         )
         for (path in leaseFiles) {
             val leaseOut = runSu("cat $path 2>/dev/null")
             for (line in leaseOut.lines()) {
                 val parts = line.trim().split(Regex("\\s+"))
-                // dnsmasq.leases format: <timestamp> <mac> <ip> <hostname> <client-id>
                 if (parts.size >= 3 && parts[1].contains(":") && parts[2].contains(".")) {
                     val host = parts.getOrNull(3) ?: ""
                     addDevice(parts[2], parts[1], host)
