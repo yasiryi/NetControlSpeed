@@ -452,11 +452,13 @@ object RootController {
         val prioDown = lastOctet + 100
         val hName = "ncs_d_$lastOctet"
 
-        // Clean old rules on iptables hashlimit + tc
+        val kbPerSec = (kbps / 8).coerceAtLeast(2)
+        // Clean old rules on iptables hashlimit + tc safely
         runSu(
             "iptables -D FORWARD -d $ip -j DROP 2>/dev/null; " +
-            "iptables -D FORWARD -d $ip -m hashlimit --hashlimit-above ${kbps}kb/s --hashlimit-name $hName -j DROP 2>/dev/null; " +
-            "iptables -S FORWARD 2>/dev/null | grep '$hName' | sed 's/^-A /-D /' | xargs -r -L1 iptables 2>/dev/null || true"
+            "for line in $(iptables -S FORWARD 2>/dev/null | grep '$hName'); do :; done; " +
+            "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo "$r" | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -D FORWARD -d $ip -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
         )
         initTrafficControl(iface)
         runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioDown 2>/dev/null")
@@ -464,7 +466,6 @@ object RootController {
 
         if (kbps > 0) {
             val burst = (kbps / 16).coerceIn(4, 16)
-            val kbPerSec = (kbps / 8).coerceAtLeast(2) // convert kbit/s to KB/s for hashlimit
             runSu(
                 "tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k cburst ${burst}k 2>/dev/null || true; " +
                 "tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown 2>/dev/null || true; " +
@@ -482,10 +483,10 @@ object RootController {
         val prioUp = lastOctet + 600
         val hName = "ncs_u_$lastOctet"
 
-        // Clean up any old rules
+        // Clean up any old rules safely
         runSu(
             "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; " +
-            "iptables -S FORWARD 2>/dev/null | grep '$hName' | sed 's/^-A /-D /' | xargs -r -L1 iptables 2>/dev/null || true; " +
+            "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo "$r" | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null; " +
             "tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null"
         )
@@ -612,10 +613,15 @@ object RootController {
         if (iface.isNotBlank()) {
             runSu("tc qdisc del dev $iface root 2>/dev/null; tc qdisc del dev $iface ingress 2>/dev/null")
         }
-        runSu("rm -f /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
-        runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
-        runSu("hostapd_cli -i wlan2 reload_mac_acl 2>/dev/null")
-        runSu("iptables -F FORWARD")
+        // Safe targeted cleanup: do NOT run `iptables -F FORWARD` (preserves Android hotspot system rules)
+        runSu(
+            "iptables -S FORWARD 2>/dev/null | grep -E 'ncs_d_|ncs_u_|--mac-source' | while read -r r; do iptables $(echo "$r" | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables -t mangle $(echo "$r" | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables $(echo "$r" | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -S FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo "$r" | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -t mangle -Z NCS_ACCT 2>/dev/null || true; " +
+            "iptables -Z NCS_ACCT 2>/dev/null || true"
+        )
     }
 
     fun detectConnectionType(gatewayIp: String, devices: List<ConnectedDevice>): String {
@@ -953,10 +959,7 @@ object RootController {
         if (!checkPre.contains("OK")) {
             runSu("iptables -t mangle -I POSTROUTING 1 -j NCS_ACCT 2>/dev/null || true")
         }
-        val checkFwd = runSu("iptables -t mangle -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
-        if (!checkFwd.contains("OK")) {
-            runSu("iptables -t mangle -I FORWARD 1 -j NCS_ACCT 2>/dev/null || true")
-        }
+        // Keep only POSTROUTING in mangle to prevent duplicate packet counting on the same table
         // Also keep filter FORWARD jump for devices where mangle POSTROUTING differs
         runSu("iptables -N NCS_ACCT 2>/dev/null || true")
         val checkFilter = runSu("iptables -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")

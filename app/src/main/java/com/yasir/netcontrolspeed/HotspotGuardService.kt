@@ -13,6 +13,8 @@ import kotlinx.coroutines.*
 class HotspotGuardService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var guardJob: Job? = null
+    private val appliedState = mutableMapOf<String, String>()
+    private var lastIface = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,35 +65,52 @@ class HotspotGuardService : Service() {
                     val appPrefs = getSharedPreferences("app_state_prefs", Context.MODE_PRIVATE)
                     val running = appPrefs.getBoolean("service_running", true)
                     if (!running) {
+                        appliedState.clear()
                         delay(3_000L)
                         continue
                     }
 
                     val iface = RootController.detectHotspotInterface()
                     if (iface.isNotBlank()) {
-                        RootController.disableTetheringOffload()
+                        if (iface != lastIface) {
+                            lastIface = iface
+                            appliedState.clear()
+                            RootController.disableTetheringOffload()
+                        }
                         val blockedMacs = RootController.getBlockedMacs(this@HotspotGuardService)
                         val devices = RootController.getConnectedDevices(
                             iface = iface,
                             doPingScan = false,
                             excludeGateway = false
                         )
+                        val activeKeys = mutableSetOf<String>()
                         for (dev in devices) {
-                            val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) ||
-                                blockedMacs.contains(dev.ip.trim())
-                            if (isBlk) {
-                                RootController.setDeviceBlocked(dev.ip, dev.mac, true)
-                            } else {
-                                val savedDown = RootController.getDeviceDownloadLimit(this@HotspotGuardService, dev.mac)
-                                val savedUp = RootController.getDeviceUploadLimit(this@HotspotGuardService, dev.mac)
-                                if (savedDown > 0) {
-                                    RootController.setDeviceDownloadLimit(iface, dev.ip, savedDown)
+                            val macKey = dev.mac.trim().uppercase()
+                            activeKeys.add(macKey)
+                            val isBlk = blockedMacs.contains(macKey) || blockedMacs.contains(dev.ip.trim())
+                            val savedDown = RootController.getDeviceDownloadLimit(this@HotspotGuardService, dev.mac)
+                            val savedUp = RootController.getDeviceUploadLimit(this@HotspotGuardService, dev.mac)
+                            val signature = "${dev.ip}|$isBlk|$savedDown|$savedUp"
+
+                            // Only re-apply rules when a device is new or its settings actually changed (prevents speed jitter & saves battery)
+                            if (appliedState[macKey] != signature) {
+                                if (isBlk) {
+                                    RootController.setDeviceBlocked(dev.ip, dev.mac, true)
+                                } else {
+                                    if (savedDown > 0) {
+                                        RootController.setDeviceDownloadLimit(iface, dev.ip, savedDown)
+                                    }
+                                    if (savedUp > 0) {
+                                        RootController.setDeviceUploadLimit(iface, dev.ip, savedUp)
+                                    }
                                 }
-                                if (savedUp > 0) {
-                                    RootController.setDeviceUploadLimit(iface, dev.ip, savedUp)
-                                }
+                                appliedState[macKey] = signature
                             }
                         }
+                        appliedState.keys.retainAll(activeKeys)
+                    } else {
+                        lastIface = ""
+                        appliedState.clear()
                     }
                 } catch (_: Exception) {
                 }
