@@ -457,7 +457,7 @@ object RootController {
         runSu(
             "iptables -D FORWARD -d $ip -j DROP 2>/dev/null; " +
             "for line in $(iptables -S FORWARD 2>/dev/null | grep '$hName'); do :; done; " +
-            "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo '$r' | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -D FORWARD -d $ip -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
         )
         initTrafficControl(iface)
@@ -486,7 +486,7 @@ object RootController {
         // Clean up any old rules safely
         runSu(
             "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; " +
-            "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo '$r' | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null; " +
             "tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null"
         )
@@ -615,10 +615,10 @@ object RootController {
         }
         // Safe targeted cleanup: do NOT run `iptables -F FORWARD` (preserves Android hotspot system rules)
         runSu(
-            "iptables -S FORWARD 2>/dev/null | grep -E 'ncs_d_|ncs_u_|--mac-source' | while read -r r; do iptables $(echo '$r' | sed 's/^-A /-D /') 2>/dev/null; done; " +
-            "iptables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables -t mangle $(echo '$r' | sed 's/^-A /-D /') 2>/dev/null; done; " +
-            "iptables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables $(echo '$r' | sed 's/^-A /-D /') 2>/dev/null; done; " +
-            "ip6tables -S FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo '$r' | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -S FORWARD 2>/dev/null | grep -E 'ncs_d_|ncs_u_|--mac-source' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -S FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -t mangle -Z NCS_ACCT 2>/dev/null || true; " +
             "iptables -Z NCS_ACCT 2>/dev/null || true"
         )
