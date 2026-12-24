@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -192,45 +193,19 @@ fun NetControlSpeedScreen() {
     var statusText by remember { mutableStateOf("Tap Refresh to scan devices") }
     var isScanning by remember { mutableStateOf(false) }
     var scanProgress by remember { mutableStateOf(0) }
+    val appPrefs = remember { context.getSharedPreferences("app_state_prefs", Context.MODE_PRIVATE) }
+    var isServiceRunning by remember { mutableStateOf(appPrefs.getBoolean("service_running", true)) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var blockedList by remember { mutableStateOf(RootController.getBlockedDevicesList(context)) }
     var manualMacInput by remember { mutableStateOf("") }
     var manualNameInput by remember { mutableStateOf("") }
-
-    val restoreFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val (ok, msg) = withContext(Dispatchers.IO) {
-                    try {
-                        val jsonText = context.contentResolver.openInputStream(uri)
-                            ?.bufferedReader(Charsets.UTF_8)
-                            ?.use { it.readText() } ?: ""
-                        RootController.restoreBackupFromJson(context, jsonText)
-                    } catch (e: Exception) {
-                        false to (e.message ?: "Could not read selected file")
-                    }
-                }
-                if (ok) {
-                    blockedList = RootController.getBlockedDevicesList(context)
-                    refreshDevices(selectedTab)
-                }
-                Toast.makeText(
-                    context,
-                    if (ok) "Restored! All settings applied." else "Error: $msg",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-    }
 
     fun refreshDevices(tab: Int = selectedTab) {
         if (tab == 2) {
             routerIpNoRoot = RootController.detectRouterGatewayNoRoot(context)
             return
         }
-        if (isScanning) return
+        if (isScanning || !isServiceRunning) return
         scope.launch {
             isScanning = true
             scanProgress = 1
@@ -307,15 +282,49 @@ fun NetControlSpeedScreen() {
         }
     }
 
-    LaunchedEffect(Unit) {
-        HotspotGuardService.start(context)
+    val restoreFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) {
+                    try {
+                        val jsonText = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() } ?: ""
+                        RootController.restoreBackupFromJson(context, jsonText)
+                    } catch (e: Exception) {
+                        false to (e.message ?: "Could not read selected file")
+                    }
+                }
+                if (ok) {
+                    blockedList = RootController.getBlockedDevicesList(context)
+                    refreshDevices(selectedTab)
+                }
+                Toast.makeText(
+                    context,
+                    if (ok) "Restored! All settings applied." else "Error: $msg",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
-    LaunchedEffect(selectedTab) {
+
+    LaunchedEffect(Unit) {
+        if (isServiceRunning) {
+            HotspotGuardService.start(context)
+        }
+    }
+    LaunchedEffect(selectedTab, isServiceRunning) {
+        if (!isServiceRunning) {
+            statusText = "App Stopped (Tap Power icon to Start)"
+            return@LaunchedEffect
+        }
         refreshDevices(selectedTab)
         if (selectedTab == 0 || selectedTab == 1) {
             while (true) {
                 delay(10_000L)
-                if (!isScanning) {
+                if (!isScanning && isServiceRunning) {
                     val result = withContext(Dispatchers.IO) {
                         val detected = if (selectedTab == 0) {
                             RootController.detectHotspotInterface()
@@ -639,6 +648,26 @@ fun NetControlSpeedScreen() {
                     title = { Text("Net Control Speed", color = Color.White, fontWeight = FontWeight.Bold) },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = SkyBluePrimary),
                     actions = {
+                        IconButton(onClick = {
+                            val nextState = !isServiceRunning
+                            isServiceRunning = nextState
+                            appPrefs.edit().putBoolean("service_running", nextState).apply()
+                            if (nextState) {
+                                HotspotGuardService.start(context)
+                                Toast.makeText(context, "All services started!", Toast.LENGTH_SHORT).show()
+                                refreshDevices(selectedTab)
+                            } else {
+                                HotspotGuardService.stop(context)
+                                statusText = "App Stopped (Tap Power icon to Start)"
+                                Toast.makeText(context, "All background services stopped!", Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.PowerSettingsNew,
+                                contentDescription = if (isServiceRunning) "Stop All Services" else "Start All Services",
+                                tint = if (isServiceRunning) Color(0xFF69F0AE) else Color(0xFFFF8A80)
+                            )
+                        }
                         IconButton(onClick = {
                             blockedList = RootController.getBlockedDevicesList(context)
                             showBlockedDialog = true
