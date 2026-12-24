@@ -48,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -1706,6 +1708,7 @@ fun DeviceSlotCard(
             val dlPercent = dlSliderVal.toInt().coerceIn(1, 100)
             val ulPercent = ulSliderVal.toInt().coerceIn(1, 100)
 
+            val haptic = LocalHapticFeedback.current
             // Download Speed Slider (1% – 100%)
             Spacer(modifier = Modifier.height(8.dp))
             Row(
@@ -1730,12 +1733,20 @@ fun DeviceSlotCard(
             }
             Slider(
                 value = dlSliderVal,
-                onValueChange = { dlSliderVal = it },
+                onValueChange = { raw ->
+                    val snapped = ((raw / 2f).toInt() * 2).coerceIn(2, 100).toFloat()
+                    if (snapped != dlSliderVal) {
+                        dlSliderVal = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
                 onValueChangeFinished = {
-                    val p = dlSliderVal.toInt().coerceIn(1, 100)
+                    val p = ((dlSliderVal / 2f).toInt() * 2).coerceIn(2, 100)
+                    dlSliderVal = p.toFloat()
                     onApplyDownloadLimit(percentToKbps(p))
                 },
-                valueRange = 1f..100f,
+                valueRange = 2f..100f,
+                steps = 48,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(28.dp),
@@ -1770,12 +1781,20 @@ fun DeviceSlotCard(
             }
             Slider(
                 value = ulSliderVal,
-                onValueChange = { ulSliderVal = it },
+                onValueChange = { raw ->
+                    val snapped = ((raw / 2f).toInt() * 2).coerceIn(2, 100).toFloat()
+                    if (snapped != ulSliderVal) {
+                        ulSliderVal = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
                 onValueChangeFinished = {
-                    val p = ulSliderVal.toInt().coerceIn(1, 100)
+                    val p = ((ulSliderVal / 2f).toInt() * 2).coerceIn(2, 100)
+                    ulSliderVal = p.toFloat()
                     onApplyUploadLimit(percentToKbps(p))
                 },
-                valueRange = 1f..100f,
+                valueRange = 2f..100f,
+                steps = 48,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(28.dp),
