@@ -621,7 +621,7 @@ object RootController {
             "iptables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "ip6tables -S FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -t mangle -Z NCS_ACCT 2>/dev/null || true; " +
-            "iptables -Z NCS_ACCT 2>/dev/null || true"
+            "iptables -Z NCS_ACCT 2>/dev/null || true; ip6tables -t mangle -Z NCS_ACCT6 2>/dev/null || true; ip6tables -Z NCS_ACCT6 2>/dev/null || true"
         )
     }
 
@@ -1018,7 +1018,7 @@ object RootController {
     fun resetAllDataUsageCounters() {
         runSu(
             "iptables -t mangle -Z NCS_ACCT 2>/dev/null || true; " +
-            "iptables -Z NCS_ACCT 2>/dev/null || true"
+            "iptables -Z NCS_ACCT 2>/dev/null || true; ip6tables -t mangle -Z NCS_ACCT6 2>/dev/null || true; ip6tables -Z NCS_ACCT6 2>/dev/null || true"
         )
     }
 
