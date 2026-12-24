@@ -351,6 +351,39 @@ fun NetControlSpeedScreen(
         }
     }
 
+    // Live 1-second timer + 2-second accurate MB accounting update while Hotspot/Wi-Fi tab is open
+    LaunchedEffect(selectedTab, isServiceRunning) {
+        if (!isServiceRunning || (selectedTab != 0 && selectedTab != 1)) return@LaunchedEffect
+        var tick = 0
+        while (true) {
+            delay(1_000L)
+            tick++
+            if (devices.isNotEmpty() && !isScanning) {
+                val activeMacs = devices.map { it.mac }.toSet()
+                val durMap = RootController.updateAndGetConnectedSeconds(activeMacs)
+                if (selectedTab == 0 && tick % 2 == 0) {
+                    val usageMap = withContext(Dispatchers.IO) {
+                        RootController.readAccountingBytes(devices.map { it.ip })
+                    }
+                    devices = devices.map { dev ->
+                        val secs = durMap[dev.mac.trim().uppercase()] ?: dev.connectedSeconds
+                        val (downB, upB) = usageMap[dev.ip] ?: (dev.downloadedBytes to dev.uploadedBytes)
+                        dev.copy(
+                            connectedSeconds = secs,
+                            downloadedBytes = maxOf(dev.downloadedBytes, downB),
+                            uploadedBytes = maxOf(dev.uploadedBytes, upB)
+                        )
+                    }
+                } else {
+                    devices = devices.map { dev ->
+                        val secs = durMap[dev.mac.trim().uppercase()] ?: (dev.connectedSeconds + 1L)
+                        dev.copy(connectedSeconds = secs)
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (isServiceRunning) {
             HotspotGuardService.start(context)

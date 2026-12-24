@@ -417,11 +417,20 @@ object RootController {
         return devices.sortedBy { it.ip.substringAfterLast(".").toIntOrNull() ?: 0 }
     }
 
+    fun disableTetheringOffload() {
+        // Disable Android tethering hardware/BPF offload so packets always hit iptables & tc HTB
+        runSu(
+            "settings put global tether_offload_disabled 1 2>/dev/null || true; " +
+            "iptables -t mangle -D FORWARD -j bw_global_alert 2>/dev/null || true"
+        )
+    }
+
     fun initTrafficControl(iface: String) {
+        disableTetheringOffload()
         // Only initialize root qdisc if htb 1: is not already attached (preserves other devices' limits)
         val existing = runSu("tc qdisc show dev $iface")
         if (!existing.contains("htb 1:")) {
-            runSu("tc qdisc del dev $iface root 2>/dev/null")
+            runSu("tc qdisc del dev $iface root 2>/dev/null; tc qdisc del dev $iface ingress 2>/dev/null")
             runSu("tc qdisc add dev $iface root handle 1: htb default 1")
             runSu("tc class add dev $iface parent 1: classid 1:1 htb rate 100mbit ceil 100mbit")
         }
@@ -448,85 +457,90 @@ object RootController {
     }
 
     // Separate Upload (src) limit: -1 = Full (Unlimited), >0 = kbps
+    // Uses tc ingress policer on hotspot iface (since HTB root only shapes egress/download)
     fun setDeviceUploadLimit(iface: String, ip: String, kbps: Int) {
         if (iface.isBlank() || !ip.contains(".")) return
+        disableTetheringOffload()
         val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
-        val classIdUp = lastOctet + 300
         val prioUp = lastOctet + 600
 
-        // Ensure no old 0k iptables DROP rule remains
+        // Clean up any old rules
         runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
-        initTrafficControl(iface)
         runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null")
-        runSu("tc class del dev $iface classid 1:$classIdUp 2>/dev/null")
+        runSu("tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null")
 
         if (kbps > 0) {
-            val burst = (kbps / 8).coerceIn(15, 64)
-            runSu("tc class add dev $iface parent 1: classid 1:$classIdUp htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k")
-            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioUp u32 match ip src $ip flowid 1:$classIdUp")
+            val ingCheck = runSu("tc qdisc show dev $iface")
+            if (!ingCheck.contains("ingress ffff:")) {
+                runSu("tc qdisc add dev $iface handle ffff: ingress 2>/dev/null || true")
+            }
+            val burst = (kbps / 8).coerceIn(12, 64)
+            runSu("tc filter add dev $iface parent ffff: protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1")
         }
+    }
+
+    private fun getAllHostapdInterfaces(): List<String> {
+        val active = getActiveIpv4Interfaces().map { it.first }
+            .filter { it != "wlan0" && !it.equals("eth0", ignoreCase = true) }
+        val defaults = listOf("ap0", "ap_br_ap0", "ap1", "swlan0", "wlan1", "wlan2", "softap0", "uap0", "p2p0")
+        return (active + defaults).distinct()
+    }
+
+    private fun getHostapdCtrlDirs(): List<String> {
+        return listOf(
+            "/data/vendor/wifi/hostapd/ctrl",
+            "/data/vendor/wifi/hostapd",
+            "/data/misc/wifi/hostapd",
+            "/var/run/hostapd",
+            "/run/hostapd"
+        )
     }
 
     fun kickFromHotspot(mac: String) {
         val cleanMac = mac.trim().lowercase()
         if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
-        val ifaces = listOf("ap0", "ap_br_ap0", "swlan0", "wlan1", "wlan2", "softap0")
-        val ctrlDirs = listOf("/data/vendor/wifi/hostapd/ctrl", "/data/misc/wifi/hostapd", "/var/run/hostapd")
+        val ifaces = getAllHostapdInterfaces()
+        val ctrlDirs = getHostapdCtrlDirs()
+        val sb = StringBuilder()
         for (ifc in ifaces) {
-            runSu("hostapd_cli -i $ifc deauthenticate $cleanMac 2>/dev/null")
-            runSu("hostapd_cli -i $ifc disassociate $cleanMac 2>/dev/null")
+            sb.append("hostapd_cli -i $ifc deauthenticate $cleanMac 2>/dev/null; ")
+            sb.append("hostapd_cli -i $ifc disassociate $cleanMac 2>/dev/null; ")
             for (dir in ctrlDirs) {
-                runSu("hostapd_cli -p $dir -i $ifc deauthenticate $cleanMac 2>/dev/null")
-                runSu("hostapd_cli -p $dir -i $ifc disassociate $cleanMac 2>/dev/null")
+                sb.append("hostapd_cli -p $dir -i $ifc deauthenticate $cleanMac 2>/dev/null; ")
+                sb.append("hostapd_cli -p $dir -i $ifc disassociate $cleanMac 2>/dev/null; ")
             }
         }
+        runSu(sb.toString())
     }
 
     fun setDeviceBlocked(ip: String, mac: String, block: Boolean) {
         val cleanMac = mac.trim().uppercase()
         if (block) {
-            // 1. Force disconnect (deauth/disassoc) from hotspot if hostapd_cli is available
+            // Internet-only block: keep the device connected to the hotspot, just drop forwarded internet traffic.
+            // Do NOT kick/deauthenticate or touch hostapd deny_mac ACL so the user stays visible & connected.
             if (cleanMac.contains(":")) {
-                kickFromHotspot(cleanMac)
-                // Add to hostapd deny_mac if supported
-                runSu("hostapd_cli -i ap0 set deny_mac_file /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
-                runSu("grep -qxF '${cleanMac.lowercase()}' /data/local/tmp/netcontrol_deny.mac 2>/dev/null || echo '${cleanMac.lowercase()}' >> /data/local/tmp/netcontrol_deny.mac")
-                runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
-                runSu("hostapd_cli -i ap0 deny_mac ${cleanMac.lowercase()} 2>/dev/null")
-
-                // 2. Block by MAC address in iptables (FORWARD & INPUT)
-                runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
-                runSu("iptables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP")
-                runSu("iptables -D INPUT -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
-                runSu("iptables -I INPUT 1 -m mac --mac-source $cleanMac -j DROP")
+                runSu(
+                    "iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; " +
+                    "iptables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP"
+                )
             }
-            // 3. Also block by IP and flush active connections
             if (ip.contains(".")) {
-                runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
-                runSu("iptables -I FORWARD 1 -s $ip -j DROP")
-                runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
-                runSu("iptables -I FORWARD 1 -d $ip -j DROP")
-                runSu("iptables -D INPUT -s $ip -j DROP 2>/dev/null")
-                runSu("iptables -I INPUT 1 -s $ip -j DROP")
-                runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
-                runSu("iptables -I OUTPUT 1 -d $ip -j DROP")
-                runSu("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null")
-                runSu("ip neigh replace $ip lladdr 00:00:00:00:00:00 nud failed 2>/dev/null")
+                runSu(
+                    "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -s $ip -j DROP; " +
+                    "iptables -D FORWARD -d $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -d $ip -j DROP; " +
+                    "conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null"
+                )
             }
         } else {
+            // Restore internet traffic immediately
             if (cleanMac.contains(":")) {
-                // Remove from hostapd deny list
-                runSu("sed -i '/${cleanMac.lowercase()}/d' /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
-                runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
                 runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
-                runSu("iptables -D INPUT -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
             }
             if (ip.contains(".")) {
-                runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
-                runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
-                runSu("iptables -D INPUT -s $ip -j DROP 2>/dev/null")
-                runSu("iptables -D OUTPUT -d $ip -j DROP 2>/dev/null")
-                runSu("ip neigh del $ip 2>/dev/null")
+                runSu(
+                    "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; " +
+                    "iptables -D FORWARD -d $ip -j DROP 2>/dev/null"
+                )
             }
         }
     }
@@ -556,7 +570,7 @@ object RootController {
 
     fun resetAll(iface: String) {
         if (iface.isNotBlank()) {
-            runSu("tc qdisc del dev $iface root 2>/dev/null")
+            runSu("tc qdisc del dev $iface root 2>/dev/null; tc qdisc del dev $iface ingress 2>/dev/null")
         }
         runSu("rm -f /data/local/tmp/netcontrol_deny.mac 2>/dev/null")
         runSu("hostapd_cli -i ap0 reload_mac_acl 2>/dev/null")
@@ -891,25 +905,37 @@ object RootController {
     }
 
     fun ensureAccountingRules(ips: List<String>) {
+        disableTetheringOffload()
+        // Use iptables mangle PREROUTING/POSTROUTING + filter FORWARD + ip6tables safe fallback
+        // mangle sees ALL packets (even when Android tethering offloads / fast-forwards!)
+        runSu("iptables -t mangle -N NCS_ACCT 2>/dev/null || true")
+        val checkPre = runSu("iptables -t mangle -C POSTROUTING -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
+        if (!checkPre.contains("OK")) {
+            runSu("iptables -t mangle -I POSTROUTING 1 -j NCS_ACCT 2>/dev/null || true")
+        }
+        val checkFwd = runSu("iptables -t mangle -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
+        if (!checkFwd.contains("OK")) {
+            runSu("iptables -t mangle -I FORWARD 1 -j NCS_ACCT 2>/dev/null || true")
+        }
+        // Also keep filter FORWARD jump for devices where mangle POSTROUTING differs
         runSu("iptables -N NCS_ACCT 2>/dev/null || true")
-        val checkJump = runSu("iptables -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
-        if (!checkJump.contains("OK")) {
+        val checkFilter = runSu("iptables -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
+        if (!checkFilter.contains("OK")) {
             runSu("iptables -I FORWARD 1 -j NCS_ACCT 2>/dev/null || true")
         }
         for (ip in ips) {
             val cleanIp = ip.trim()
             if (!cleanIp.contains(".")) continue
             runSu(
+                "iptables -t mangle -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -t mangle -A NCS_ACCT -d $cleanIp -j RETURN; " +
+                "iptables -t mangle -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -t mangle -A NCS_ACCT -s $cleanIp -j RETURN; " +
                 "iptables -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -d $cleanIp -j RETURN; " +
                 "iptables -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -s $cleanIp -j RETURN"
             )
         }
     }
 
-    fun readAccountingBytes(ips: List<String>): Map<String, Pair<Long, Long>> {
-        if (ips.isEmpty()) return emptyMap()
-        ensureAccountingRules(ips)
-        val out = runSu("iptables -L NCS_ACCT -nvx 2>/dev/null")
+    private fun parseIptablesAccounting(out: String): Pair<Map<String, Long>, Map<String, Long>> {
         val downMap = mutableMapOf<String, Long>()
         val upMap = mutableMapOf<String, Long>()
         for (line in out.lines()) {
@@ -926,9 +952,20 @@ object RootController {
                 }
             }
         }
+        return downMap to upMap
+    }
+
+    fun readAccountingBytes(ips: List<String>): Map<String, Pair<Long, Long>> {
+        if (ips.isEmpty()) return emptyMap()
+        ensureAccountingRules(ips)
+        val (mDown, mUp) = parseIptablesAccounting(runSu("iptables -t mangle -L NCS_ACCT -nvx 2>/dev/null"))
+        val (fDown, fUp) = parseIptablesAccounting(runSu("iptables -L NCS_ACCT -nvx 2>/dev/null"))
         val result = mutableMapOf<String, Pair<Long, Long>>()
         for (ip in ips) {
-            result[ip] = (downMap[ip] ?: 0L) to (upMap[ip] ?: 0L)
+            // Take the higher (non-double-counted) accurate value between mangle and filter tables
+            val d = maxOf(mDown[ip] ?: 0L, fDown[ip] ?: 0L)
+            val u = maxOf(mUp[ip] ?: 0L, fUp[ip] ?: 0L)
+            result[ip] = d to u
         }
         return result
     }
