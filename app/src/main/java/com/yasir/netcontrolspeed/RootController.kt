@@ -323,7 +323,9 @@ object RootController {
             if (cleanName.isNotBlank() && cleanName != "*" && !cleanName.equals("unknown", ignoreCase = true)) {
                 namesByIp[cleanIp] = cleanName
             }
+            val lastOctet = cleanIp.substringAfterLast(".").toIntOrNull() ?: -1
             if (cleanIp.contains(".") &&
+                lastOctet in 1..254 &&
                 cleanMac.contains(":") &&
                 cleanMac != "00:00:00:00:00:00" &&
                 !seen.contains(cleanIp)
@@ -352,45 +354,34 @@ object RootController {
                     addDevice(ipKey, macKey, namesByMac[macKey] ?: namesByIp[ipKey] ?: "")
                 }
             }
-            // Deep dumpsys scan (single-line + multi-line context) for Android 12-15 Hotspot client names
+            // Root Ultra Boost: ONLY collect clean names from dumpsys (never add fake IPs from dumpsys!)
             val dumpOut = runSu(
                 "dumpsys tethering 2>/dev/null; " +
-                "dumpsys wifi 2>/dev/null | grep -iE 'client|hostname|hostName|lease|station|softap|connected|mac|device|name|mMac' | head -n 200; " +
-                "dumpsys connectivity 2>/dev/null | grep -iE 'tether|dhcp|client|hostname' | head -n 80; " +
+                "dumpsys wifi 2>/dev/null | grep -iE 'hostname|hostName|deviceName|clientName|lease|station' | head -n 120; " +
+                "cat /data/misc/apexdata/com.android.tethering/misc/dhcp/* /data/misc/dhcp/*.leases /data/vendor/dhcp/* 2>/dev/null; " +
                 "hostapd_cli -i $iface all_sta 2>/dev/null"
             )
             val ipRegex = Regex("((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)")
             val macRegex = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
-            val hostKeyRegex = Regex("(?:hostname|hostName|mHostname|mHostName|deviceName|mDeviceName|device_name|clientName|mClientName|displayName|mDisplayName|name)[=:\\s]+['\"]?([A-Za-z0-9._ -]{2,40})['\"]?", RegexOption.IGNORE_CASE)
+            val hostKeyRegex = Regex("(?:hostname|hostName|mHostname|mHostName|deviceName|mDeviceName|device_name|clientName|mClientName|displayName|mDisplayName)[=:\\s]+['\"]?([A-Za-z0-9._-]{2,32})['\"]?", RegexOption.IGNORE_CASE)
+            val blacklistWords = setOf("unknown", "null", "none", "true", "false", "linkaddresses", "wlan2", "wlan0", "wlan1", "ap0", "interface", "tether", "default")
 
-            var lastSeenMac = ""
-            var lastSeenIp = ""
             for (line in dumpOut.lines()) {
-                val mMac = macRegex.find(line)?.value?.uppercase()
-                val mIp = ipRegex.find(line)?.value
-                if (!mMac.isNullOrBlank()) lastSeenMac = mMac
-                if (!mIp.isNullOrBlank()) lastSeenIp = mIp
-
+                val lower = line.lowercase()
+                if (lower.contains("linkaddresses") || lower.contains("dnsservers") || lower.contains("routes")) continue
+                val mMac = macRegex.find(line)?.value?.uppercase() ?: continue
+                val mIp = ipRegex.find(line)?.value ?: ""
                 val hostMatch = hostKeyRegex.find(line)
-                val rawHost = hostMatch?.groupValues?.getOrNull(1)?.trim() ?: ""
-                val cleanHost = rawHost.trimEnd(',', ';', ')', '}', ']').trim()
+                val cleanHost = hostMatch?.groupValues?.getOrNull(1)?.trim()?.trimEnd(',', ';', ')', '}', ']') ?: ""
                 val isValidHost = cleanHost.isNotBlank() &&
                     cleanHost != "*" &&
-                    !cleanHost.equals("unknown", ignoreCase = true) &&
-                    !cleanHost.equals("null", ignoreCase = true) &&
-                    !cleanHost.equals("none", ignoreCase = true) &&
-                    !cleanHost.equals("true", ignoreCase = true) &&
-                    !cleanHost.equals("false", ignoreCase = true) &&
+                    !blacklistWords.contains(cleanHost.lowercase()) &&
+                    !cleanHost.contains("LinkAddresses", ignoreCase = true) &&
                     cleanHost.length >= 2
 
-                val targetMac = mMac ?: lastSeenMac
-                val targetIp = mIp ?: lastSeenIp
-                if (isValidHost && targetMac.isNotBlank()) {
-                    namesByMac[targetMac] = cleanHost
-                    if (targetIp.isNotBlank()) namesByIp[targetIp] = cleanHost
-                }
-                if (targetIp.isNotBlank() && targetMac.isNotBlank()) {
-                    addDevice(targetIp, targetMac, namesByMac[targetMac] ?: namesByIp[targetIp] ?: "")
+                if (isValidHost) {
+                    namesByMac[mMac] = cleanHost
+                    if (mIp.isNotBlank()) namesByIp[mIp] = cleanHost
                 }
             }
         }
