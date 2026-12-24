@@ -36,7 +36,9 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
@@ -67,13 +69,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(
+            val themePrefs = remember { getSharedPreferences("app_state_prefs", Context.MODE_PRIVATE) }
+            var isDarkMode by remember { mutableStateOf(themePrefs.getBoolean("dark_mode", false)) }
+
+            val colorScheme = if (isDarkMode) {
+                darkColorScheme(
+                    primary = Color(0xFF0288D1),
+                    background = Color(0xFF121212),
+                    surface = Color(0xFF1E1E1E),
+                    onPrimary = Color.White,
+                    onBackground = Color(0xFFECEFF1),
+                    onSurface = Color(0xFFECEFF1)
+                )
+            } else {
+                lightColorScheme(
                     primary = SkyBluePrimary,
                     background = SkyBlueLight,
                     surface = SkyBlueCard
                 )
-            ) {
+            }
+
+            MaterialTheme(colorScheme = colorScheme) {
                 var isRootGranted by remember { mutableStateOf(false) }
 
                 if (!isRootGranted) {
@@ -81,7 +97,13 @@ class MainActivity : ComponentActivity() {
                         onRootGranted = { isRootGranted = true }
                     )
                 } else {
-                    NetControlSpeedScreen()
+                    NetControlSpeedScreen(
+                        isDarkMode = isDarkMode,
+                        onToggleDarkMode = { nextDark ->
+                            isDarkMode = nextDark
+                            themePrefs.edit().putBoolean("dark_mode", nextDark).apply()
+                        }
+                    )
                 }
             }
         }
@@ -98,14 +120,14 @@ fun RootPermissionGateScreen(onRootGranted: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SkyBlueLight)
+            .background(MaterialTheme.colorScheme.background)
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = SkyBlueCard),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
         ) {
             Column(
@@ -182,7 +204,10 @@ fun RootPermissionGateScreen(onRootGranted: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NetControlSpeedScreen() {
+fun NetControlSpeedScreen(
+    isDarkMode: Boolean = false,
+    onToggleDarkMode: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf(0) } // 0 = Hotspot, 1 = Wi-Fi, 2 = Router Auto
@@ -396,7 +421,7 @@ fun NetControlSpeedScreen() {
         ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
-                containerColor = SkyBlueLight,
+                containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
                     TopAppBar(
                         title = {
@@ -445,18 +470,64 @@ fun NetControlSpeedScreen() {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(SkyBlueLight)
+                        .background(MaterialTheme.colorScheme.background)
                         .padding(dialogPadding)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 28.dp)
                 ) {
+                    // 0. Theme Mode (Dark / Light) Switch
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                                        contentDescription = "Theme Mode",
+                                        tint = SkyBluePrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = if (isDarkMode) "Dark Mode" else "Light Mode",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Switch between Light and Dark theme",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = isDarkMode,
+                                    onCheckedChange = { onToggleDarkMode(it) }
+                                )
+                            }
+                        }
+                    }
+
                     // 1. Backup & Restore section
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -517,7 +588,7 @@ fun NetControlSpeedScreen() {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -591,7 +662,7 @@ fun NetControlSpeedScreen() {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -656,7 +727,7 @@ fun NetControlSpeedScreen() {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -742,7 +813,7 @@ fun NetControlSpeedScreen() {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -904,7 +975,7 @@ fun NetControlSpeedScreen() {
             RouterInAppWebViewTab(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(SkyBlueLight)
+                    .background(MaterialTheme.colorScheme.background)
                     .padding(padding),
                 routerIp = routerIpNoRoot,
                 onDetect = { routerIpNoRoot = RootController.detectRouterGatewayNoRoot(context) }
@@ -913,14 +984,14 @@ fun NetControlSpeedScreen() {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(SkyBlueLight)
+                    .background(MaterialTheme.colorScheme.background)
                     .padding(padding)
                     .padding(12.dp)
             ) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1156,7 +1227,7 @@ fun RouterInAppWebViewTab(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Row(
@@ -1256,7 +1327,7 @@ fun RouterInAppWebViewTab(
             Card(
                 modifier = Modifier.fillMaxSize(),
                 shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -1293,7 +1364,7 @@ fun RouterInAppWebViewTab(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(SkyBlueLight),
+                    .background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1351,7 +1422,7 @@ fun DeviceSlotCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             val context = LocalContext.current
