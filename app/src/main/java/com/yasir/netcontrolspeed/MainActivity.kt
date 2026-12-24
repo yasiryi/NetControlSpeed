@@ -1649,91 +1649,104 @@ fun DeviceSlotCard(
                 }
             }
 
-            // Download Limit Chips (equal-width weighted buttons — never overflow any screen)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (device.downloadLimitKbps <= 0) "Download: Unlimited" else "Download: ${device.downloadLimitKbps} kbps",
-                fontSize = 11.sp,
-                color = SkyBluePrimary,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                presets.forEach { (kbps, label) ->
-                    val selected = device.downloadLimitKbps == kbps
-                    Surface(
-                        onClick = { onApplyDownloadLimit(kbps) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) SkyBluePrimary else (if (isDark) Color(0xFF2C2C2C) else Color(0xFFE1F5FE))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else (if (isDark) Color(0xFFECEFF1) else Color(0xFF01579B)),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+            // Helper: 1%–100% slider mapped cleanly to kbps (100% = Unlimited / -1, 1%–99% = 50 kbps to 5000 kbps)
+            val maxSpeedKbps = 5000f
+            fun kbpsToPercent(kbps: Int): Float {
+                return if (kbps <= 0) 100f else ((kbps / maxSpeedKbps) * 100f).coerceIn(1f, 99f)
+            }
+            fun percentToKbps(percent: Int): Int {
+                return if (percent >= 100) -1 else ((percent / 100f) * maxSpeedKbps).toInt().coerceAtLeast(50)
             }
 
-            // Upload Limit Chips (equal-width weighted buttons — never overflow any screen)
+            var dlSliderVal by remember(device.mac, device.downloadLimitKbps) {
+                mutableStateOf(kbpsToPercent(device.downloadLimitKbps))
+            }
+            var ulSliderVal by remember(device.mac, device.uploadLimitKbps) {
+                mutableStateOf(kbpsToPercent(device.uploadLimitKbps))
+            }
+
+            val dlPercent = dlSliderVal.toInt().coerceIn(1, 100)
+            val ulPercent = ulSliderVal.toInt().coerceIn(1, 100)
+
+            // Download Speed Slider (1% – 100%)
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (device.uploadLimitKbps <= 0) "Upload: Unlimited" else "Upload: ${device.uploadLimitKbps} kbps",
-                fontSize = 11.sp,
-                color = Color(0xFF00838F),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (dlPercent >= 100) "Download: Unlimited" else "Download: ${percentToKbps(dlPercent)} kbps",
+                    fontSize = 11.sp,
+                    color = SkyBluePrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$dlPercent%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkyBluePrimary
+                )
+            }
+            Slider(
+                value = dlSliderVal,
+                onValueChange = { dlSliderVal = it },
+                onValueChangeFinished = {
+                    val p = dlSliderVal.toInt().coerceIn(1, 100)
+                    onApplyDownloadLimit(percentToKbps(p))
+                },
+                valueRange = 1f..100f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = SkyBluePrimary,
+                    activeTrackColor = SkyBluePrimary,
+                    inactiveTrackColor = if (isDark) Color(0xFF37474F) else Color(0xFFE1F5FE)
+                )
             )
+
+            // Upload Speed Slider (1% – 100%)
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                presets.forEach { (kbps, label) ->
-                    val selected = device.uploadLimitKbps == kbps
-                    Surface(
-                        onClick = { onApplyUploadLimit(kbps) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) Color(0xFF00838F) else (if (isDark) Color(0xFF2C2C2C) else Color(0xFFE0F7FA))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else (if (isDark) Color(0xFFECEFF1) else Color(0xFF006064)),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = if (ulPercent >= 100) "Upload: Unlimited" else "Upload: ${percentToKbps(ulPercent)} kbps",
+                    fontSize = 11.sp,
+                    color = Color(0xFF00838F),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$ulPercent%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF00838F)
+                )
             }
+            Slider(
+                value = ulSliderVal,
+                onValueChange = { ulSliderVal = it },
+                onValueChangeFinished = {
+                    val p = ulSliderVal.toInt().coerceIn(1, 100)
+                    onApplyUploadLimit(percentToKbps(p))
+                },
+                valueRange = 1f..100f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color(0xFF00838F),
+                    activeTrackColor = Color(0xFF00838F),
+                    inactiveTrackColor = if (isDark) Color(0xFF37474F) else Color(0xFFE0F7FA)
+                )
+            )
         }
     }
 }
