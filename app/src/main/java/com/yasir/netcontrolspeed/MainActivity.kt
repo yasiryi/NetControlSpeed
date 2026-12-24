@@ -197,8 +197,11 @@ fun NetControlSpeedScreen() {
     var isServiceRunning by remember { mutableStateOf(appPrefs.getBoolean("service_running", true)) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var blockedList by remember { mutableStateOf(RootController.getBlockedDevicesList(context)) }
+    var savedNamesList by remember { mutableStateOf(RootController.getAllCustomDeviceNames(context)) }
     var manualMacInput by remember { mutableStateOf("") }
     var manualNameInput by remember { mutableStateOf("") }
+    var saveNameMacInput by remember { mutableStateOf("") }
+    var saveNameCustomInput by remember { mutableStateOf("") }
 
     fun refreshDevices(tab: Int = selectedTab) {
         if (tab == 2) {
@@ -299,6 +302,7 @@ fun NetControlSpeedScreen() {
                 }
                 if (ok) {
                     blockedList = RootController.getBlockedDevicesList(context)
+                    savedNamesList = RootController.getAllCustomDeviceNames(context)
                     refreshDevices(selectedTab)
                 }
                 Toast.makeText(
@@ -452,6 +456,145 @@ fun NetControlSpeedScreen() {
                                     contentPadding = PaddingValues(vertical = 6.dp)
                                 ) {
                                     Text("Restore", color = Color(0xFF01579B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    // Saved Custom Device Names section (below Backup & Restore)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Saved Device Names (${savedNamesList.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF01579B)
+                            )
+                            OutlinedTextField(
+                                value = saveNameMacInput,
+                                onValueChange = { saveNameMacInput = it },
+                                label = { Text("MAC Address (e.g. AA:BB:CC:DD:EE:FF)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = saveNameCustomInput,
+                                onValueChange = { saveNameCustomInput = it },
+                                label = { Text("Device Name", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    val cleanMac = saveNameMacInput.trim().replace("-", ":").uppercase()
+                                    val cleanName = saveNameCustomInput.trim()
+                                    if (!RootController.isValidMacOrIp(cleanMac)) {
+                                        Toast.makeText(context, "Enter valid MAC address", Toast.LENGTH_SHORT).show()
+                                    } else if (cleanName.isBlank()) {
+                                        Toast.makeText(context, "Enter a device name", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        RootController.saveCustomDeviceName(context, cleanMac, cleanName)
+                                        savedNamesList = RootController.getAllCustomDeviceNames(context)
+                                        devices = devices.map { dev ->
+                                            if (dev.mac.equals(cleanMac, ignoreCase = true) || dev.ip == cleanMac) {
+                                                dev.copy(deviceName = cleanName)
+                                            } else dev
+                                        }
+                                        saveNameMacInput = ""
+                                        saveNameCustomInput = ""
+                                        Toast.makeText(context, "Saved name: $cleanName", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                                contentPadding = PaddingValues(vertical = 6.dp)
+                            ) {
+                                Text("Save Device Name", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            if (savedNamesList.isEmpty()) {
+                                Text(
+                                    text = "No custom device names saved yet.",
+                                    color = Color.Gray,
+                                    fontSize = 11.sp
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 180.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    itemsIndexed(savedNamesList) { _, item ->
+                                        val (mac, name) = item
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = CardDefaults.cardColors(containerColor = SkyBlueLight)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = name,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF01579B),
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = "MAC: $mac",
+                                                        fontSize = 10.sp,
+                                                        color = Color.DarkGray
+                                                    )
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                            clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", mac))
+                                                            Toast.makeText(context, "MAC copied: $mac", Toast.LENGTH_SHORT).show()
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.ContentCopy,
+                                                            contentDescription = "Copy MAC",
+                                                            tint = SkyBluePrimary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            RootController.saveCustomDeviceName(context, mac, "")
+                                                            savedNamesList = RootController.getAllCustomDeviceNames(context)
+                                                            Toast.makeText(context, "Removed name: $name", Toast.LENGTH_SHORT).show()
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Delete,
+                                                            contentDescription = "Delete Saved Name",
+                                                            tint = Color(0xFFC62828),
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -670,6 +813,7 @@ fun NetControlSpeedScreen() {
                         }
                         IconButton(onClick = {
                             blockedList = RootController.getBlockedDevicesList(context)
+                            savedNamesList = RootController.getAllCustomDeviceNames(context)
                             showBlockedDialog = true
                         }) {
                             Icon(Icons.Default.Settings, contentDescription = "Blocked List", tint = Color.White)
@@ -852,6 +996,7 @@ fun NetControlSpeedScreen() {
                             },
                             onRename = { newName ->
                                 RootController.saveCustomDeviceName(context, device.mac, newName)
+                                savedNamesList = RootController.getAllCustomDeviceNames(context)
                                 devices = devices.toMutableList().apply {
                                     this[index] = device.copy(deviceName = newName.ifBlank { device.deviceName })
                                 }

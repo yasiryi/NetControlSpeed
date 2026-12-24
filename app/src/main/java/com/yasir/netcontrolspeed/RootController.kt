@@ -651,6 +651,16 @@ object RootController {
         return prefs.getString(cleanMac, "") ?: ""
     }
 
+    fun getAllCustomDeviceNames(context: Context): List<Pair<String, String>> {
+        val prefs = context.getSharedPreferences("custom_device_names_prefs", Context.MODE_PRIVATE)
+        return prefs.all.entries
+            .mapNotNull { (mac, name) ->
+                val n = name?.toString()?.trim().orEmpty()
+                if (mac.isNotBlank() && n.isNotBlank()) mac to n else null
+            }
+            .sortedBy { it.second.lowercase() }
+    }
+
 
     fun isValidMacOrIp(entry: String): Boolean {
         val clean = entry.trim().replace("-", ":").uppercase()
