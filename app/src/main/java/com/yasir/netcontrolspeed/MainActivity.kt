@@ -16,7 +16,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -41,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val SkyBluePrimary = Color(0xFF0288D1)
@@ -178,6 +188,8 @@ fun NetControlSpeedScreen() {
     var routerIpNoRoot by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf(listOf<ConnectedDevice>()) }
     var statusText by remember { mutableStateOf("Tap Refresh to scan devices") }
+    var isScanning by remember { mutableStateOf(false) }
+    var scanProgress by remember { mutableStateOf(0) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var blockedList by remember { mutableStateOf(RootController.getBlockedDevicesList(context)) }
     var manualMacInput by remember { mutableStateOf("") }
@@ -188,8 +200,17 @@ fun NetControlSpeedScreen() {
             routerIpNoRoot = RootController.detectRouterGatewayNoRoot(context)
             return
         }
+        if (isScanning) return
         scope.launch {
+            isScanning = true
+            scanProgress = 1
             statusText = "Scanning devices..."
+            val progressJob = launch {
+                while (scanProgress < 92) {
+                    delay(120)
+                    scanProgress = (scanProgress + if (scanProgress < 50) 4 else 2).coerceAtMost(92)
+                }
+            }
             val result = withContext(Dispatchers.IO) {
                 val detected = if (tab == 0) {
                     RootController.detectHotspotInterface()
@@ -232,6 +253,10 @@ fun NetControlSpeedScreen() {
             } else {
                 ""
             }
+            progressJob.cancel()
+            scanProgress = 100
+            delay(250)
+            isScanning = false
             statusText = if (tab == 0 && result.first.isBlank()) {
                 "Hotspot is OFF (No active hotspot interface)"
             } else if (result.third.isEmpty()) {
@@ -264,6 +289,78 @@ fun NetControlSpeedScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Backup & Restore section (saves/restores single file in Download folder)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = SkyBlueLight)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Backup & Restore (Download Folder)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF01579B)
+                            )
+                            Text(
+                                text = "File: Download/NetControlSpeed_Backup.json",
+                                fontSize = 10.sp,
+                                color = Color.DarkGray
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val (ok, msg) = withContext(Dispatchers.IO) {
+                                                RootController.createBackupFile(context)
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "Backup saved: $msg" else "Error: $msg",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                                    contentPadding = PaddingValues(vertical = 6.dp)
+                                ) {
+                                    Text("Backup", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val (ok, msg) = withContext(Dispatchers.IO) {
+                                                RootController.restoreBackupFile(context)
+                                            }
+                                            if (ok) {
+                                                blockedList = RootController.getBlockedDevicesList(context)
+                                                refreshDevices(selectedTab)
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "Restored! All settings applied." else "Error: $msg",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(vertical = 6.dp)
+                                ) {
+                                    Text("Restore", color = Color(0xFF01579B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
                     // Add New MAC Address form
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -461,8 +558,26 @@ fun NetControlSpeedScreen() {
                         }) {
                             Icon(Icons.Default.Settings, contentDescription = "Blocked List", tint = Color.White)
                         }
-                        IconButton(onClick = { refreshDevices() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
+                        val infiniteTransition = rememberInfiniteTransition(label = "refresh_spin")
+                        val spinAngle by infiniteTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 800, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "spin_angle"
+                        )
+                        IconButton(
+                            onClick = { refreshDevices() },
+                            enabled = !isScanning
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh",
+                                tint = Color.White,
+                                modifier = Modifier.rotate(if (isScanning) spinAngle else 0f)
+                            )
                         }
                     }
                 )
@@ -519,7 +634,37 @@ fun NetControlSpeedScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(statusText, fontWeight = FontWeight.Medium, color = Color(0xFF01579B))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(statusText, fontWeight = FontWeight.Medium, color = Color(0xFF01579B))
+                                if (isScanning) {
+                                    Text(
+                                        text = "${scanProgress}%",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SkyBluePrimary
+                                    )
+                                }
+                            }
+                            if (isScanning) {
+                                val animatedProgress by animateFloatAsState(
+                                    targetValue = (scanProgress / 100f).coerceIn(0.01f, 1f),
+                                    animationSpec = tween(durationMillis = 150, easing = LinearEasing),
+                                    label = "scan_progress"
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { animatedProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = SkyBluePrimary,
+                                    trackColor = SkyBlueLight
+                                )
+                            }
                             if (selectedTab == 1 && gatewayIp.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 val badgeColor = if (connectionType.contains("Hotspot", ignoreCase = true)) {

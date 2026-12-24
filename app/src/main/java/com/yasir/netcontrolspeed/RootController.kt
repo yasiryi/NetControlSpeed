@@ -698,4 +698,99 @@ object RootController {
         prefs.edit().clear().apply()
     }
 
+
+    fun createBackupFile(context: Context): Pair<Boolean, String> {
+        return try {
+            val rootObj = org.json.JSONObject()
+            val prefsNames = listOf(
+                "blocked_devices_prefs",
+                "custom_device_names_prefs",
+                "device_speed_limits_prefs",
+                "router_creds_prefs"
+            )
+            for (name in prefsNames) {
+                val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                val section = org.json.JSONObject()
+                for ((k, v) in prefs.all) {
+                    when (v) {
+                        is Set<*> -> {
+                            val arr = org.json.JSONArray()
+                            v.forEach { if (it != null) arr.put(it.toString()) }
+                            section.put(k, arr)
+                        }
+                        is Int, is Long, is Float, is Double, is Boolean, is String -> section.put(k, v)
+                    }
+                }
+                rootObj.put(name, section)
+            }
+            val filePath = "/sdcard/Download/NetControlSpeed_Backup.json"
+            val jsonText = rootObj.toString(2)
+            val tmpFile = java.io.File(context.cacheDir, "NetControlSpeed_Backup.json")
+            tmpFile.writeText(jsonText, Charsets.UTF_8)
+            val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            val destFile = java.io.File(downloadsDir, "NetControlSpeed_Backup.json")
+            try {
+                if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                tmpFile.copyTo(destFile, overwrite = true)
+            } catch (_: Exception) {
+                runSu("cp '${tmpFile.absolutePath}' '$filePath' && chmod 644 '$filePath'")
+            }
+            tmpFile.delete()
+            true to destFile.absolutePath
+        } catch (e: Exception) {
+            false to (e.message ?: "Backup failed")
+        }
+    }
+
+    fun restoreBackupFile(context: Context): Pair<Boolean, String> {
+        return try {
+            val filePath = "/sdcard/Download/NetControlSpeed_Backup.json"
+            var jsonText = ""
+            val directFile = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "NetControlSpeed_Backup.json")
+            if (directFile.exists() && directFile.canRead()) {
+                jsonText = directFile.readText(Charsets.UTF_8)
+            } else {
+                jsonText = runSu("cat '$filePath' 2>/dev/null")
+            }
+            if (jsonText.isBlank()) {
+                return false to "Backup file not found in Download folder"
+            }
+            val rootObj = org.json.JSONObject(jsonText)
+            val prefsNames = listOf(
+                "blocked_devices_prefs",
+                "custom_device_names_prefs",
+                "device_speed_limits_prefs",
+                "router_creds_prefs"
+            )
+            for (name in prefsNames) {
+                if (!rootObj.has(name)) continue
+                val section = rootObj.getJSONObject(name)
+                val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                val editor = prefs.edit().clear()
+                val keys = section.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = section.get(key)
+                    when (value) {
+                        is org.json.JSONArray -> {
+                            val set = mutableSetOf<String>()
+                            for (i in 0 until value.length()) {
+                                set.add(value.getString(i))
+                            }
+                            editor.putStringSet(key, set)
+                        }
+                        is Int -> editor.putInt(key, value)
+                        is Boolean -> editor.putBoolean(key, value)
+                        is String -> editor.putString(key, value)
+                        is Long -> editor.putLong(key, value)
+                    }
+                }
+                editor.apply()
+            }
+            true to "All settings restored successfully"
+        } catch (e: Exception) {
+            false to (e.message ?: "Restore failed")
+        }
+    }
+
 }
