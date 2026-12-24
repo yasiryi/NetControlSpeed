@@ -1608,20 +1608,24 @@ fun DeviceSlotCard(
                         }
                     }
                 }
+                var localBlocked by remember(device.mac, device.isBlocked) { mutableStateOf(device.isBlocked) }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = if (device.isBlocked) "Blocked" else "Active",
+                        text = if (localBlocked) "Blocked" else "Active",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (device.isBlocked) Color(0xFFE53935) else Color(0xFF2E7D32),
+                        color = if (localBlocked) Color(0xFFE53935) else Color(0xFF2E7D32),
                         maxLines = 1
                     )
                     Switch(
-                        checked = device.isBlocked,
-                        onCheckedChange = { onToggleBlock(it) }
+                        checked = localBlocked,
+                        onCheckedChange = { next ->
+                            localBlocked = next
+                            onToggleBlock(next)
+                        }
                     )
                 }
             }

@@ -425,58 +425,82 @@ object RootController {
         )
     }
 
+    private fun getAllTrafficControlIfaces(primary: String): List<String> {
+        val active = getActiveIpv4Interfaces().map { it.first }
+            .filter { it != "wlan0" && !it.equals("eth0", ignoreCase = true) }
+        val defaults = listOf(primary, "ap0", "ap_br_ap0", "swlan0", "wlan1", "wlan2", "softap0")
+        return (listOf(primary) + active + defaults).filter { it.isNotBlank() }.distinct()
+    }
+
     fun initTrafficControl(iface: String) {
         disableTetheringOffload()
         // Only initialize root qdisc if htb 1: is not already attached (preserves other devices' limits)
-        val existing = runSu("tc qdisc show dev $iface")
+        val existing = runSu("tc qdisc show dev $iface 2>/dev/null")
         if (!existing.contains("htb 1:")) {
             runSu("tc qdisc del dev $iface root 2>/dev/null; tc qdisc del dev $iface ingress 2>/dev/null")
-            runSu("tc qdisc add dev $iface root handle 1: htb default 1")
-            runSu("tc class add dev $iface parent 1: classid 1:1 htb rate 100mbit ceil 100mbit")
+            runSu("tc qdisc add dev $iface root handle 1: htb default 1 2>/dev/null || tc qdisc add dev $iface root handle 1: prio 2>/dev/null || true")
+            runSu("tc class add dev $iface parent 1: classid 1:1 htb rate 100mbit ceil 100mbit 2>/dev/null || true")
         }
     }
 
     // Separate Download (dst) limit: -1 = Full (Unlimited), >0 = kbps
+    // Universal dual-engine: tc HTB (with tight burst/cburst) + iptables hashlimit fallback
     fun setDeviceDownloadLimit(iface: String, ip: String, kbps: Int) {
         if (iface.isBlank() || !ip.contains(".")) return
         val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
         val classIdDown = lastOctet + 10
         val prioDown = lastOctet + 100
+        val hName = "ncs_d_$lastOctet"
 
-        // Ensure no old 0k iptables DROP rule remains
-        runSu("iptables -D FORWARD -d $ip -j DROP 2>/dev/null")
+        // Clean old rules on iptables hashlimit + tc
+        runSu(
+            "iptables -D FORWARD -d $ip -j DROP 2>/dev/null; " +
+            "iptables -D FORWARD -d $ip -m hashlimit --hashlimit-above ${kbps}kb/s --hashlimit-name $hName -j DROP 2>/dev/null; " +
+            "iptables -S FORWARD 2>/dev/null | grep '$hName' | sed 's/^-A /-D /' | xargs -r -L1 iptables 2>/dev/null || true"
+        )
         initTrafficControl(iface)
         runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioDown 2>/dev/null")
         runSu("tc class del dev $iface classid 1:$classIdDown 2>/dev/null")
 
         if (kbps > 0) {
-            // Strict per-second cap: tight burst + cburst prevents initial speed spikes above limit
             val burst = (kbps / 16).coerceIn(4, 16)
-            runSu("tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k cburst ${burst}k")
-            runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown")
+            val kbPerSec = (kbps / 8).coerceAtLeast(2) // convert kbit/s to KB/s for hashlimit
+            runSu(
+                "tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k cburst ${burst}k 2>/dev/null || true; " +
+                "tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown 2>/dev/null || true; " +
+                "iptables -I FORWARD 1 -d $ip -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
+            )
         }
     }
 
     // Separate Upload (src) limit: -1 = Full (Unlimited), >0 = kbps
-    // Uses tc ingress policer on hotspot iface (since HTB root only shapes egress/download)
+    // Universal dual-engine: tc ingress policer + iptables hashlimit fallback
     fun setDeviceUploadLimit(iface: String, ip: String, kbps: Int) {
         if (iface.isBlank() || !ip.contains(".")) return
         disableTetheringOffload()
         val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
         val prioUp = lastOctet + 600
+        val hName = "ncs_u_$lastOctet"
 
         // Clean up any old rules
-        runSu("iptables -D FORWARD -s $ip -j DROP 2>/dev/null")
-        runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null")
-        runSu("tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null")
+        runSu(
+            "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; " +
+            "iptables -S FORWARD 2>/dev/null | grep '$hName' | sed 's/^-A /-D /' | xargs -r -L1 iptables 2>/dev/null || true; " +
+            "tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null; " +
+            "tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null"
+        )
 
         if (kbps > 0) {
-            val ingCheck = runSu("tc qdisc show dev $iface")
+            val ingCheck = runSu("tc qdisc show dev $iface 2>/dev/null")
             if (!ingCheck.contains("ingress ffff:")) {
                 runSu("tc qdisc add dev $iface handle ffff: ingress 2>/dev/null || true")
             }
             val burst = (kbps / 16).coerceIn(4, 16)
-            runSu("tc filter add dev $iface parent ffff: protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1")
+            val kbPerSec = (kbps / 8).coerceAtLeast(2)
+            runSu(
+                "tc filter add dev $iface parent ffff: protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1 2>/dev/null || true; " +
+                "iptables -I FORWARD 1 -s $ip -m hashlimit --hashlimit-mode srcip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
+            )
         }
     }
 
@@ -515,34 +539,49 @@ object RootController {
     }
 
     fun setDeviceBlocked(ip: String, mac: String, block: Boolean) {
+        disableTetheringOffload()
         val cleanMac = mac.trim().uppercase()
         if (block) {
-            // Internet-only block: keep the device connected to the hotspot, just drop forwarded internet traffic.
-            // Do NOT kick/deauthenticate or touch hostapd deny_mac ACL so the user stays visible & connected.
+            // Internet-only block: keep the device connected to the hotspot, drop ALL forwarded traffic
+            // across filter FORWARD, mangle PREROUTING/FORWARD, tetherctrl_FORWARD, and IPv6 (ip6tables).
+            val cmd = StringBuilder()
             if (cleanMac.contains(":")) {
-                runSu(
-                    "iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; " +
-                    "iptables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP"
-                )
+                cmd.append("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D PREROUTING -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -I PREROUTING 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D tetherctrl_FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -I tetherctrl_FORWARD 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
             }
             if (ip.contains(".")) {
-                runSu(
-                    "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -s $ip -j DROP; " +
-                    "iptables -D FORWARD -d $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -d $ip -j DROP; " +
-                    "conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null"
-                )
+                cmd.append("iptables -D FORWARD -s $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -s $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D FORWARD -d $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -d $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D PREROUTING -s $ip -j DROP 2>/dev/null; iptables -t mangle -I PREROUTING 1 -s $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D FORWARD -d $ip -j DROP 2>/dev/null; iptables -t mangle -I FORWARD 1 -d $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D tetherctrl_FORWARD -s $ip -j DROP 2>/dev/null; iptables -I tetherctrl_FORWARD 1 -s $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D tetherctrl_FORWARD -d $ip -j DROP 2>/dev/null; iptables -I tetherctrl_FORWARD 1 -d $ip -j DROP 2>/dev/null; ")
+                cmd.append("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null")
             }
+            runSu(cmd.toString())
         } else {
-            // Restore internet traffic immediately
+            val cmd = StringBuilder()
             if (cleanMac.contains(":")) {
-                runSu("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null")
+                cmd.append("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D PREROUTING -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D tetherctrl_FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
             }
             if (ip.contains(".")) {
-                runSu(
-                    "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; " +
-                    "iptables -D FORWARD -d $ip -j DROP 2>/dev/null"
-                )
+                cmd.append("iptables -D FORWARD -s $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D FORWARD -d $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D PREROUTING -s $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D FORWARD -d $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D tetherctrl_FORWARD -s $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -D tetherctrl_FORWARD -d $ip -j DROP 2>/dev/null")
             }
+            runSu(cmd.toString())
         }
     }
 
