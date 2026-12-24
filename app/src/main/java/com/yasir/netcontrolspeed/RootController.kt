@@ -971,4 +971,12 @@ object RootController {
         return result
     }
 
+
+    fun resetAllDataUsageCounters() {
+        runSu(
+            "iptables -t mangle -Z NCS_ACCT 2>/dev/null || true; " +
+            "iptables -Z NCS_ACCT 2>/dev/null || true"
+        )
+    }
+
 }

@@ -1085,13 +1085,43 @@ fun NetControlSpeedScreen(
                             if (selectedTab == 0 && devices.isNotEmpty()) {
                                 val totalDown = devices.sumOf { it.downloadedBytes }
                                 val totalUp = devices.sumOf { it.uploadedBytes }
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = "Total: ${RootController.formatBytes(totalDown)} Down  |  ${RootController.formatBytes(totalUp)} Up",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF00838F)
-                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Total: ${RootController.formatBytes(totalDown)} Down  |  ${RootController.formatBytes(totalUp)} Up",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF00838F),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                    )
+                                    Surface(
+                                        onClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                RootController.resetAllDataUsageCounters()
+                                            }
+                                            devices = devices.map {
+                                                it.copy(downloadedBytes = 0L, uploadedBytes = 0L)
+                                            }
+                                            Toast.makeText(context, "All devices MB reset to 0!", Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFE53935)
+                                    ) {
+                                        Text(
+                                            text = "Reset All MBs",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
                             }
                             if (selectedTab == 1 && gatewayIp.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(2.dp))
