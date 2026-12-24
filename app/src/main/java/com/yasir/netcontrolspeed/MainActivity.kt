@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
@@ -50,6 +51,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -387,323 +390,220 @@ fun NetControlSpeedScreen() {
     }
 
     if (showBlockedDialog) {
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showBlockedDialog = false },
-            title = {
-                Text(
-                    text = "Blocked Devices (${blockedList.size})",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF01579B)
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Backup & Restore section (saves/restores single file in Download folder)
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = SkyBlueLight)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = SkyBlueLight,
+                topBar = {
+                    TopAppBar(
+                        title = {
                             Text(
-                                text = "Backup & Restore (Download Folder)",
-                                fontSize = 12.sp,
+                                text = "Settings & Blocked (${blockedList.size})",
+                                color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF01579B)
+                                fontSize = 18.sp
                             )
-                            Text(
-                                text = "File: Download/NetControlSpeed_Backup.json",
-                                fontSize = 10.sp,
-                                color = Color.DarkGray
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { showBlockedDialog = false }) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White
+                                )
+                            }
+                        },
+                        actions = {
+                            TextButton(onClick = {
+                                val toClear = blockedList
+                                RootController.clearAllBlockedMacs(context)
+                                RootController.clearAllSpeedLimits(context)
+                                HotspotGuardService.stop(context)
+                                scope.launch(Dispatchers.IO) {
+                                    if (iface.isNotBlank()) {
+                                        RootController.resetAll(iface)
+                                    }
+                                    toClear.forEach { (mac, _) ->
+                                        RootController.setDeviceBlocked("", mac, false)
+                                    }
+                                }
+                                blockedList = emptyList()
+                                devices = devices.map { it.copy(downloadLimitKbps = -1, uploadLimitKbps = -1, isBlocked = false) }
+                                statusText = if (iface.isNotBlank()) "All limits & blocks reset ($iface)" else "All limits & blocks reset"
+                                Toast.makeText(context, "Reset All completed", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Reset All", color = Color(0xFFFFCDD2), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = SkyBluePrimary)
+                    )
+                }
+            ) { dialogPadding ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(SkyBlueLight)
+                        .padding(dialogPadding)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp)
+                ) {
+                    // 1. Backup & Restore section
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Text(
+                                    text = "Backup & Restore (Download Folder)",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF01579B)
+                                )
+                                Text(
+                                    text = "File: Download/NetControlSpeed_Backup.json",
+                                    fontSize = 11.sp,
+                                    color = Color.DarkGray
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                val (ok, msg) = withContext(Dispatchers.IO) {
+                                                    RootController.createBackupFile(context)
+                                                }
+                                                Toast.makeText(
+                                                    context,
+                                                    if (ok) "Backup saved: $msg" else "Error: $msg",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                                        contentPadding = PaddingValues(vertical = 10.dp)
+                                    ) {
+                                        Text("Backup", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            restoreFilePickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(vertical = 10.dp)
+                                    ) {
+                                        Text("Restore", color = Color(0xFF01579B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Add Custom Device Name Form
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Saved Device Names (${savedNamesList.size})",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF01579B)
+                                )
+                                OutlinedTextField(
+                                    value = saveNameMacInput,
+                                    onValueChange = { saveNameMacInput = it },
+                                    label = { Text("MAC Address (e.g. AA:BB:CC:DD:EE:FF)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = saveNameCustomInput,
+                                    onValueChange = { saveNameCustomInput = it },
+                                    label = { Text("Device Name", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                                 Button(
                                     onClick = {
-                                        scope.launch {
-                                            val (ok, msg) = withContext(Dispatchers.IO) {
-                                                RootController.createBackupFile(context)
+                                        val cleanMac = saveNameMacInput.trim().replace("-", ":").uppercase()
+                                        val cleanName = saveNameCustomInput.trim()
+                                        if (!RootController.isValidMacOrIp(cleanMac)) {
+                                            Toast.makeText(context, "Enter valid MAC address", Toast.LENGTH_SHORT).show()
+                                        } else if (cleanName.isBlank()) {
+                                            Toast.makeText(context, "Enter a device name", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            RootController.saveCustomDeviceName(context, cleanMac, cleanName)
+                                            savedNamesList = RootController.getAllCustomDeviceNames(context)
+                                            devices = devices.map { dev ->
+                                                if (dev.mac.equals(cleanMac, ignoreCase = true) || dev.ip == cleanMac) {
+                                                    dev.copy(deviceName = cleanName)
+                                                } else dev
                                             }
-                                            Toast.makeText(
-                                                context,
-                                                if (ok) "Backup saved: $msg" else "Error: $msg",
-                                                Toast.LENGTH_LONG
-                                            ).show()
+                                            saveNameMacInput = ""
+                                            saveNameCustomInput = ""
+                                            Toast.makeText(context, "Saved name: $cleanName", Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
-                                    contentPadding = PaddingValues(vertical = 6.dp)
+                                    contentPadding = PaddingValues(vertical = 10.dp)
                                 ) {
-                                    Text("Backup", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        restoreFilePickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(vertical = 6.dp)
-                                ) {
-                                    Text("Restore", color = Color(0xFF01579B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Save Device Name", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
 
-                    // Saved Custom Device Names section (below Backup & Restore)
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                    // 3. Saved Device Names List (scrolls seamlessly with full screen)
+                    if (savedNamesList.isEmpty()) {
+                        item {
                             Text(
-                                text = "Saved Device Names (${savedNamesList.size})",
+                                text = "No custom device names saved yet.",
+                                color = Color.Gray,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF01579B)
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             )
-                            OutlinedTextField(
-                                value = saveNameMacInput,
-                                onValueChange = { saveNameMacInput = it },
-                                label = { Text("MAC Address (e.g. AA:BB:CC:DD:EE:FF)", fontSize = 11.sp) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = saveNameCustomInput,
-                                onValueChange = { saveNameCustomInput = it },
-                                label = { Text("Device Name", fontSize = 11.sp) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    val cleanMac = saveNameMacInput.trim().replace("-", ":").uppercase()
-                                    val cleanName = saveNameCustomInput.trim()
-                                    if (!RootController.isValidMacOrIp(cleanMac)) {
-                                        Toast.makeText(context, "Enter valid MAC address", Toast.LENGTH_SHORT).show()
-                                    } else if (cleanName.isBlank()) {
-                                        Toast.makeText(context, "Enter a device name", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        RootController.saveCustomDeviceName(context, cleanMac, cleanName)
-                                        savedNamesList = RootController.getAllCustomDeviceNames(context)
-                                        devices = devices.map { dev ->
-                                            if (dev.mac.equals(cleanMac, ignoreCase = true) || dev.ip == cleanMac) {
-                                                dev.copy(deviceName = cleanName)
-                                            } else dev
-                                        }
-                                        saveNameMacInput = ""
-                                        saveNameCustomInput = ""
-                                        Toast.makeText(context, "Saved name: $cleanName", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
-                                contentPadding = PaddingValues(vertical = 6.dp)
-                            ) {
-                                Text("Save Device Name", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            if (savedNamesList.isEmpty()) {
-                                Text(
-                                    text = "No custom device names saved yet.",
-                                    color = Color.Gray,
-                                    fontSize = 11.sp
-                                )
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 180.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    itemsIndexed(savedNamesList) { _, item ->
-                                        val (mac, name) = item
-                                        Card(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(8.dp),
-                                            colors = CardDefaults.cardColors(containerColor = SkyBlueLight)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = name,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color(0xFF01579B),
-                                                        maxLines = 1
-                                                    )
-                                                    Text(
-                                                        text = "MAC: $mac",
-                                                        fontSize = 10.sp,
-                                                        color = Color.DarkGray
-                                                    )
-                                                }
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                            clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", mac))
-                                                            Toast.makeText(context, "MAC copied: $mac", Toast.LENGTH_SHORT).show()
-                                                        },
-                                                        modifier = Modifier.size(28.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.ContentCopy,
-                                                            contentDescription = "Copy MAC",
-                                                            tint = SkyBluePrimary,
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                    }
-                                                    IconButton(
-                                                        onClick = {
-                                                            RootController.saveCustomDeviceName(context, mac, "")
-                                                            savedNamesList = RootController.getAllCustomDeviceNames(context)
-                                                            Toast.makeText(context, "Removed name: $name", Toast.LENGTH_SHORT).show()
-                                                        },
-                                                        modifier = Modifier.size(28.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Delete,
-                                                            contentDescription = "Delete Saved Name",
-                                                            tint = Color(0xFFC62828),
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
-                    }
-
-                    // Add New MAC Address form
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Add MAC to Auto-Block",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF01579B)
-                            )
-                            OutlinedTextField(
-                                value = manualMacInput,
-                                onValueChange = { manualMacInput = it },
-                                label = { Text("MAC or IP (e.g. 192.168.1.5)", fontSize = 11.sp) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = manualNameInput,
-                                onValueChange = { manualNameInput = it },
-                                label = { Text("Device Name (Optional)", fontSize = 11.sp) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    val normalizedEntry = manualMacInput.trim().replace("-", ":").uppercase()
-                                    if (!RootController.isValidMacOrIp(normalizedEntry)) {
-                                        Toast.makeText(
-                                            context,
-                                            "Enter valid MAC or IP address",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    } else {
-                                        val isIp = normalizedEntry.contains(".")
-                                        val finalName = manualNameInput.trim().ifBlank { if (isIp) "Manual IP Block" else "Manual MAC Block" }
-                                        RootController.saveBlockedDeviceInfo(context, normalizedEntry, finalName, true)
-                                        scope.launch(Dispatchers.IO) {
-                                            if (isIp) {
-                                                val matchedMac = devices.firstOrNull { it.ip == normalizedEntry }?.mac ?: ""
-                                                RootController.setDeviceBlocked(normalizedEntry, matchedMac, true)
-                                            } else {
-                                                val matchedIp = devices.firstOrNull { it.mac.equals(normalizedEntry, ignoreCase = true) }?.ip ?: ""
-                                                RootController.setDeviceBlocked(matchedIp, normalizedEntry, true)
-                                            }
-                                        }
-                                        blockedList = RootController.getBlockedDevicesList(context)
-                                        devices = devices.map { dev ->
-                                            if (dev.mac.equals(normalizedEntry, ignoreCase = true) || dev.ip == normalizedEntry) {
-                                                dev.copy(isBlocked = true)
-                                            } else dev
-                                        }
-                                        manualMacInput = ""
-                                        manualNameInput = ""
-                                        Toast.makeText(context, "Added & Blocked: $normalizedEntry", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
-                                contentPadding = PaddingValues(vertical = 6.dp)
-                            ) {
-                                Text("Add & Block MAC", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    if (blockedList.isEmpty()) {
-                        Text(
-                            text = "No blocked MAC addresses saved yet.",
-                            color = Color.Gray,
-                            fontSize = 13.sp
-                        )
                     } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                        itemsIndexed(blockedList) { _, item ->
+                        itemsIndexed(savedNamesList) { _, item ->
                             val (mac, name) = item
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = CardDefaults.cardColors(containerColor = SkyBlueLight)
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
+                                        .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = name,
-                                            fontSize = 13.sp,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFF01579B),
                                             maxLines = 1
@@ -721,13 +621,164 @@ fun NetControlSpeedScreen() {
                                                 clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", mac))
                                                 Toast.makeText(context, "MAC copied: $mac", Toast.LENGTH_SHORT).show()
                                             },
-                                            modifier = Modifier.size(30.dp)
+                                            modifier = Modifier.size(34.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.ContentCopy,
                                                 contentDescription = "Copy MAC",
                                                 tint = SkyBluePrimary,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                RootController.saveCustomDeviceName(context, mac, "")
+                                                savedNamesList = RootController.getAllCustomDeviceNames(context)
+                                                Toast.makeText(context, "Removed name: $name", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "Delete Saved Name",
+                                                tint = Color(0xFFC62828),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Add New MAC Address to Auto-Block Form
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Add MAC to Auto-Block (${blockedList.size})",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF01579B)
+                                )
+                                OutlinedTextField(
+                                    value = manualMacInput,
+                                    onValueChange = { manualMacInput = it },
+                                    label = { Text("MAC or IP (e.g. 192.168.1.5)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = manualNameInput,
+                                    onValueChange = { manualNameInput = it },
+                                    label = { Text("Device Name (Optional)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val normalizedEntry = manualMacInput.trim().replace("-", ":").uppercase()
+                                        if (!RootController.isValidMacOrIp(normalizedEntry)) {
+                                            Toast.makeText(
+                                                context,
+                                                "Enter valid MAC or IP address",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            val isIp = normalizedEntry.contains(".")
+                                            val finalName = manualNameInput.trim().ifBlank { if (isIp) "Manual IP Block" else "Manual MAC Block" }
+                                            RootController.saveBlockedDeviceInfo(context, normalizedEntry, finalName, true)
+                                            scope.launch(Dispatchers.IO) {
+                                                if (isIp) {
+                                                    val matchedMac = devices.firstOrNull { it.ip == normalizedEntry }?.mac ?: ""
+                                                    RootController.setDeviceBlocked(normalizedEntry, matchedMac, true)
+                                                } else {
+                                                    val matchedIp = devices.firstOrNull { it.mac.equals(normalizedEntry, ignoreCase = true) }?.ip ?: ""
+                                                    RootController.setDeviceBlocked(matchedIp, normalizedEntry, true)
+                                                }
+                                            }
+                                            blockedList = RootController.getBlockedDevicesList(context)
+                                            devices = devices.map { dev ->
+                                                if (dev.mac.equals(normalizedEntry, ignoreCase = true) || dev.ip == normalizedEntry) {
+                                                    dev.copy(isBlocked = true)
+                                                } else dev
+                                            }
+                                            manualMacInput = ""
+                                            manualNameInput = ""
+                                            Toast.makeText(context, "Added & Blocked: $normalizedEntry", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                                    contentPadding = PaddingValues(vertical = 10.dp)
+                                ) {
+                                    Text("Add & Block MAC", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. Blocked Devices List (scrolls seamlessly with full screen)
+                    if (blockedList.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No blocked MAC addresses saved yet.",
+                                color = Color.Gray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                    } else {
+                        itemsIndexed(blockedList) { _, item ->
+                            val (mac, name) = item
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = SkyBlueCard)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF01579B),
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "MAC: $mac",
+                                            fontSize = 11.sp,
+                                            color = Color.DarkGray
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", mac))
+                                                Toast.makeText(context, "MAC copied: $mac", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy MAC",
+                                                tint = SkyBluePrimary,
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                         TextButton(
@@ -742,46 +793,31 @@ fun NetControlSpeedScreen() {
                                                 }
                                                 Toast.makeText(context, "Unblocked: $name", Toast.LENGTH_SHORT).show()
                                             },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
-                                            Text("Unblock", fontSize = 11.sp, color = Color(0xFFC62828))
+                                            Text("Unblock", fontSize = 12.sp, color = Color(0xFFC62828), fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
-            },
-            confirmButton = {
-                TextButton(onClick = { showBlockedDialog = false }) {
-                    Text("Close")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    val toClear = blockedList
-                    RootController.clearAllBlockedMacs(context)
-                    RootController.clearAllSpeedLimits(context)
-                    HotspotGuardService.stop(context)
-                    scope.launch(Dispatchers.IO) {
-                        if (iface.isNotBlank()) {
-                            RootController.resetAll(iface)
-                        }
-                        toClear.forEach { (mac, _) ->
-                            RootController.setDeviceBlocked("", mac, false)
+
+                    // 6. Bottom Close Button
+                    item {
+                        Button(
+                            onClick = { showBlockedDialog = false },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = SkyBluePrimary),
+                            contentPadding = PaddingValues(vertical = 12.dp)
+                        ) {
+                            Text("Close", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                    blockedList = emptyList()
-                    devices = devices.map { it.copy(downloadLimitKbps = -1, uploadLimitKbps = -1, isBlocked = false) }
-                    statusText = if (iface.isNotBlank()) "All limits & blocks reset ($iface)" else "All limits & blocks reset"
-                    Toast.makeText(context, "Reset All completed", Toast.LENGTH_SHORT).show()
-                }) {
-                    Text("Reset All", color = Color(0xFFC62828), fontWeight = FontWeight.Bold)
                 }
             }
-        )
+        }
     }
 
     Scaffold(
