@@ -951,32 +951,75 @@ object RootController {
         }
     }
 
+    private fun getIpv6NeighborsByIpv4(ips: List<String>): Map<String, List<String>> {
+        val ipSet = ips.map { it.trim() }.toSet()
+        val macToIpv4 = mutableMapOf<String, String>()
+        val neigh4 = runSu("ip -4 neigh show 2>/dev/null")
+        for (line in neigh4.lines()) {
+            if (!line.contains("lladdr")) continue
+            val parts = line.trim().split(Regex("\\s+"))
+            val ipv4 = parts.getOrNull(0)?.trim() ?: continue
+            val idx = parts.indexOf("lladdr")
+            val mac = if (idx != -1) parts.getOrNull(idx + 1)?.trim()?.uppercase() ?: "" else ""
+            if (ipSet.contains(ipv4) && mac.contains(":")) {
+                macToIpv4[mac] = ipv4
+            }
+        }
+        val ipv4ToIpv6 = mutableMapOf<String, MutableList<String>>()
+        val neigh6 = runSu("ip -6 neigh show 2>/dev/null")
+        for (line in neigh6.lines()) {
+            if (!line.contains("lladdr") || line.contains("FAILED")) continue
+            val parts = line.trim().split(Regex("\\s+"))
+            val ipv6 = parts.getOrNull(0)?.trim() ?: continue
+            if (!ipv6.contains(":") || ipv6.startsWith("fe80:", ignoreCase = true)) continue
+            val idx = parts.indexOf("lladdr")
+            val mac = if (idx != -1) parts.getOrNull(idx + 1)?.trim()?.uppercase() ?: "" else ""
+            val ipv4 = macToIpv4[mac] ?: continue
+            val list = ipv4ToIpv6.getOrPut(ipv4) { mutableListOf() }
+            if (!list.contains(ipv6)) list.add(ipv6)
+        }
+        return ipv4ToIpv6
+    }
+
     fun ensureAccountingRules(ips: List<String>) {
         disableTetheringOffload()
-        // Use iptables mangle PREROUTING/POSTROUTING + filter FORWARD + ip6tables safe fallback
-        // mangle sees ALL packets (even when Android tethering offloads / fast-forwards!)
+        // IPv4 accounting in mangle POSTROUTING + filter FORWARD fallback
         runSu("iptables -t mangle -N NCS_ACCT 2>/dev/null || true")
         val checkPre = runSu("iptables -t mangle -C POSTROUTING -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
         if (!checkPre.contains("OK")) {
             runSu("iptables -t mangle -I POSTROUTING 1 -j NCS_ACCT 2>/dev/null || true")
         }
-        // Keep only POSTROUTING in mangle to prevent duplicate packet counting on the same table
-        // Also keep filter FORWARD jump for devices where mangle POSTROUTING differs
         runSu("iptables -N NCS_ACCT 2>/dev/null || true")
         val checkFilter = runSu("iptables -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
         if (!checkFilter.contains("OK")) {
             runSu("iptables -I FORWARD 1 -j NCS_ACCT 2>/dev/null || true")
         }
+        // IPv6 accounting in mangle POSTROUTING (captures YouTube/Facebook/WhatsApp IPv6 data)
+        runSu("ip6tables -t mangle -N NCS_ACCT6 2>/dev/null || true")
+        val checkV6 = runSu("ip6tables -t mangle -C POSTROUTING -j NCS_ACCT6 2>/dev/null && echo OK || echo MISSING")
+        if (!checkV6.contains("OK")) {
+            runSu("ip6tables -t mangle -I POSTROUTING 1 -j NCS_ACCT6 2>/dev/null || true")
+        }
+        val cmd4 = StringBuilder()
         for (ip in ips) {
             val cleanIp = ip.trim()
             if (!cleanIp.contains(".")) continue
-            runSu(
-                "iptables -t mangle -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -t mangle -A NCS_ACCT -d $cleanIp -j RETURN; " +
-                "iptables -t mangle -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -t mangle -A NCS_ACCT -s $cleanIp -j RETURN; " +
-                "iptables -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -d $cleanIp -j RETURN; " +
-                "iptables -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -s $cleanIp -j RETURN"
-            )
+            cmd4.append("iptables -t mangle -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -t mangle -A NCS_ACCT -d $cleanIp -j RETURN; ")
+            cmd4.append("iptables -t mangle -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -t mangle -A NCS_ACCT -s $cleanIp -j RETURN; ")
+            cmd4.append("iptables -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -d $cleanIp -j RETURN; ")
+            cmd4.append("iptables -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -s $cleanIp -j RETURN; ")
         }
+        if (cmd4.isNotEmpty()) runSu(cmd4.toString())
+
+        val v6Map = getIpv6NeighborsByIpv4(ips)
+        val cmd6 = StringBuilder()
+        for ((_, v6List) in v6Map) {
+            for (v6 in v6List) {
+                cmd6.append("ip6tables -t mangle -C NCS_ACCT6 -d $v6 -j RETURN 2>/dev/null || ip6tables -t mangle -A NCS_ACCT6 -d $v6 -j RETURN 2>/dev/null; ")
+                cmd6.append("ip6tables -t mangle -C NCS_ACCT6 -s $v6 -j RETURN 2>/dev/null || ip6tables -t mangle -A NCS_ACCT6 -s $v6 -j RETURN 2>/dev/null; ")
+            }
+        }
+        if (cmd6.isNotEmpty()) runSu(cmd6.toString())
     }
 
     private fun parseIptablesAccounting(out: String): Pair<Map<String, Long>, Map<String, Long>> {
@@ -999,16 +1042,42 @@ object RootController {
         return downMap to upMap
     }
 
+    private fun parseIp6tablesAccounting(out: String): Pair<Map<String, Long>, Map<String, Long>> {
+        val downMap = mutableMapOf<String, Long>()
+        val upMap = mutableMapOf<String, Long>()
+        for (line in out.lines()) {
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size >= 8) {
+                val bytes = parts[1].toLongOrNull() ?: continue
+                val src = parts[6].trim()
+                val dst = parts[7].trim()
+                if (dst != "::/0" && dst.contains(":")) {
+                    downMap[dst] = (downMap[dst] ?: 0L) + bytes
+                }
+                if (src != "::/0" && src.contains(":")) {
+                    upMap[src] = (upMap[src] ?: 0L) + bytes
+                }
+            }
+        }
+        return downMap to upMap
+    }
+
     fun readAccountingBytes(ips: List<String>): Map<String, Pair<Long, Long>> {
         if (ips.isEmpty()) return emptyMap()
         ensureAccountingRules(ips)
         val (mDown, mUp) = parseIptablesAccounting(runSu("iptables -t mangle -L NCS_ACCT -nvx 2>/dev/null"))
         val (fDown, fUp) = parseIptablesAccounting(runSu("iptables -L NCS_ACCT -nvx 2>/dev/null"))
+        val (v6Down, v6Up) = parseIp6tablesAccounting(runSu("ip6tables -t mangle -L NCS_ACCT6 -nvx 2>/dev/null"))
+        val v6Map = getIpv6NeighborsByIpv4(ips)
         val result = mutableMapOf<String, Pair<Long, Long>>()
         for (ip in ips) {
-            // Take the higher (non-double-counted) accurate value between mangle and filter tables
-            val d = maxOf(mDown[ip] ?: 0L, fDown[ip] ?: 0L)
-            val u = maxOf(mUp[ip] ?: 0L, fUp[ip] ?: 0L)
+            var d = maxOf(mDown[ip] ?: 0L, fDown[ip] ?: 0L)
+            var u = maxOf(mUp[ip] ?: 0L, fUp[ip] ?: 0L)
+            val v6List = v6Map[ip].orEmpty()
+            for (v6 in v6List) {
+                d += v6Down[v6] ?: 0L
+                u += v6Up[v6] ?: 0L
+            }
             result[ip] = d to u
         }
         return result
