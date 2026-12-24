@@ -556,33 +556,44 @@ object RootController {
                 cmd.append("iptables -I tetherctrl_FORWARD 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
                 cmd.append("ip6tables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
                 cmd.append("ip6tables -I FORWARD 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -t mangle -D PREROUTING -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -t mangle -I PREROUTING 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -D tetherctrl_FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                cmd.append("ip6tables -I tetherctrl_FORWARD 1 -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
             }
             if (ip.contains(".")) {
                 cmd.append("iptables -D FORWARD -s $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -s $ip -j DROP 2>/dev/null; ")
                 cmd.append("iptables -D FORWARD -d $ip -j DROP 2>/dev/null; iptables -I FORWARD 1 -d $ip -j DROP 2>/dev/null; ")
                 cmd.append("iptables -t mangle -D PREROUTING -s $ip -j DROP 2>/dev/null; iptables -t mangle -I PREROUTING 1 -s $ip -j DROP 2>/dev/null; ")
                 cmd.append("iptables -t mangle -D FORWARD -d $ip -j DROP 2>/dev/null; iptables -t mangle -I FORWARD 1 -d $ip -j DROP 2>/dev/null; ")
+                cmd.append("iptables -t mangle -D POSTROUTING -d $ip -j DROP 2>/dev/null; iptables -t mangle -I POSTROUTING 1 -d $ip -j DROP 2>/dev/null; ")
                 cmd.append("iptables -D tetherctrl_FORWARD -s $ip -j DROP 2>/dev/null; iptables -I tetherctrl_FORWARD 1 -s $ip -j DROP 2>/dev/null; ")
                 cmd.append("iptables -D tetherctrl_FORWARD -d $ip -j DROP 2>/dev/null; iptables -I tetherctrl_FORWARD 1 -d $ip -j DROP 2>/dev/null; ")
-                cmd.append("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null")
+                cmd.append("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null; conntrack -F 2>/dev/null || true")
             }
             runSu(cmd.toString())
         } else {
             val cmd = StringBuilder()
             if (cleanMac.contains(":")) {
-                cmd.append("iptables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
-                cmd.append("iptables -t mangle -D PREROUTING -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
-                cmd.append("iptables -D tetherctrl_FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
-                cmd.append("ip6tables -D FORWARD -m mac --mac-source $cleanMac -j DROP 2>/dev/null; ")
+                // Remove ALL duplicate copies across IPv4 and IPv6 chains (case-insensitive MAC match)
+                cmd.append("iptables -S FORWARD 2>/dev/null | grep -i '$cleanMac' | grep ' -j DROP' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("iptables -t mangle -S PREROUTING 2>/dev/null | grep -i '$cleanMac' | grep ' -j DROP' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("iptables -S tetherctrl_FORWARD 2>/dev/null | grep -i '$cleanMac' | grep ' -j DROP' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("ip6tables -S FORWARD 2>/dev/null | grep -i '$cleanMac' | grep ' -j DROP' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("ip6tables -t mangle -S PREROUTING 2>/dev/null | grep -i '$cleanMac' | grep ' -j DROP' | while read -r r; do ip6tables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("ip6tables -S tetherctrl_FORWARD 2>/dev/null | grep -i '$cleanMac' | grep ' -j DROP' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
             }
             if (ip.contains(".")) {
-                cmd.append("iptables -D FORWARD -s $ip -j DROP 2>/dev/null; ")
-                cmd.append("iptables -D FORWARD -d $ip -j DROP 2>/dev/null; ")
-                cmd.append("iptables -t mangle -D PREROUTING -s $ip -j DROP 2>/dev/null; ")
-                cmd.append("iptables -t mangle -D FORWARD -d $ip -j DROP 2>/dev/null; ")
-                cmd.append("iptables -D tetherctrl_FORWARD -s $ip -j DROP 2>/dev/null; ")
-                cmd.append("iptables -D tetherctrl_FORWARD -d $ip -j DROP 2>/dev/null")
+                // Remove ALL duplicate IP-based DROP rules across FORWARD, mangle, and tetherctrl_FORWARD
+                cmd.append("iptables -S FORWARD 2>/dev/null | grep -E '(-s|-d) $ip(/32)? ' | grep ' -j DROP' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("iptables -t mangle -S PREROUTING 2>/dev/null | grep -E '(-s|-d) $ip(/32)? ' | grep ' -j DROP' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("iptables -t mangle -S FORWARD 2>/dev/null | grep -E '(-s|-d) $ip(/32)? ' | grep ' -j DROP' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("iptables -t mangle -S POSTROUTING 2>/dev/null | grep -E '(-s|-d) $ip(/32)? ' | grep ' -j DROP' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("iptables -S tetherctrl_FORWARD 2>/dev/null | grep -E '(-s|-d) $ip(/32)? ' | grep ' -j DROP' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; ")
+                cmd.append("conntrack -D -s $ip 2>/dev/null; conntrack -D -d $ip 2>/dev/null; ")
             }
+            // Flush stale/dropped conntrack sessions so the unblocked device reconnects immediately
+            cmd.append("conntrack -F 2>/dev/null || true")
             runSu(cmd.toString())
         }
     }
@@ -620,6 +631,9 @@ object RootController {
             "iptables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "ip6tables -S FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "iptables -t mangle -S POSTROUTING 2>/dev/null | grep -- ' -j DROP' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -t mangle -Z NCS_ACCT 2>/dev/null || true; " +
             "iptables -Z NCS_ACCT 2>/dev/null || true; ip6tables -t mangle -Z NCS_ACCT6 2>/dev/null || true; ip6tables -Z NCS_ACCT6 2>/dev/null || true"
         )
