@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -262,12 +263,15 @@ fun NetControlSpeedScreen(
                         }
                     } else ""
                     val blockedMacs = RootController.getBlockedMacs(context)
-                    val list = RootController.getConnectedDevices(
+                    val rawList = RootController.getConnectedDevices(
                         iface = detected,
                         doPingScan = true,
                         excludeGateway = (tab == 1),
                         knownGatewayIp = gw
-                    ).map { dev ->
+                    )
+                    val durationMap = RootController.updateAndGetConnectedSeconds(rawList.map { it.mac }.toSet())
+                    val usageMap = if (tab == 0) RootController.readAccountingBytes(rawList.map { it.ip }) else emptyMap()
+                    val list = rawList.map { dev ->
                         val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) || blockedMacs.contains(dev.ip.trim())
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)
@@ -280,11 +284,16 @@ fun NetControlSpeedScreen(
                         }
                         val customName = RootController.getCustomDeviceName(context, dev.mac)
                         val displayName = if (customName.isNotBlank()) customName else dev.deviceName
+                        val (downBytes, upBytes) = usageMap[dev.ip] ?: (0L to 0L)
+                        val secs = durationMap[dev.mac.trim().uppercase()] ?: 0L
                         dev.copy(
                             deviceName = displayName,
                             downloadLimitKbps = savedDown,
                             uploadLimitKbps = savedUp,
-                            isBlocked = isBlk
+                            isBlocked = isBlk,
+                            connectedSeconds = secs,
+                            downloadedBytes = downBytes,
+                            uploadedBytes = upBytes
                         )
                     }
                     Triple(detected, gw, list)
@@ -372,22 +381,30 @@ fun NetControlSpeedScreen(
                                 }
                             } else ""
                             val blockedMacs = RootController.getBlockedMacs(context)
-                            val list = RootController.getConnectedDevices(
+                            val rawList = RootController.getConnectedDevices(
                                 iface = detected,
                                 doPingScan = true,
                                 excludeGateway = (selectedTab == 1),
                                 knownGatewayIp = gw
-                            ).map { dev ->
+                            )
+                            val durationMap = RootController.updateAndGetConnectedSeconds(rawList.map { it.mac }.toSet())
+                            val usageMap = if (selectedTab == 0) RootController.readAccountingBytes(rawList.map { it.ip }) else emptyMap()
+                            val list = rawList.map { dev ->
                                 val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) || blockedMacs.contains(dev.ip.trim())
                                 val savedDown = RootController.getDeviceDownloadLimit(context, dev.mac)
                                 val savedUp = RootController.getDeviceUploadLimit(context, dev.mac)
                                 val customName = RootController.getCustomDeviceName(context, dev.mac)
                                 val displayName = if (customName.isNotBlank()) customName else dev.deviceName
+                                val (downBytes, upBytes) = usageMap[dev.ip] ?: (0L to 0L)
+                                val secs = durationMap[dev.mac.trim().uppercase()] ?: 0L
                                 dev.copy(
                                     deviceName = displayName,
                                     downloadLimitKbps = savedDown,
                                     uploadLimitKbps = savedUp,
-                                    isBlocked = isBlk
+                                    isBlocked = isBlk,
+                                    connectedSeconds = secs,
+                                    downloadedBytes = downBytes,
+                                    uploadedBytes = upBytes
                                 )
                             }
                             Triple(detected, gw, list)
@@ -1032,6 +1049,17 @@ fun NetControlSpeedScreen(
                                     trackColor = SkyBlueLight
                                 )
                             }
+                            if (selectedTab == 0 && devices.isNotEmpty()) {
+                                val totalDown = devices.sumOf { it.downloadedBytes }
+                                val totalUp = devices.sumOf { it.uploadedBytes }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "Total: ${RootController.formatBytes(totalDown)} Down  |  ${RootController.formatBytes(totalUp)} Up",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF00838F)
+                                )
+                            }
                             if (selectedTab == 1 && gatewayIp.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 val badgeColor = if (connectionType.contains("Hotspot", ignoreCase = true)) {
@@ -1069,6 +1097,7 @@ fun NetControlSpeedScreen(
                     itemsIndexed(devices) { index, device ->
                         DeviceSlotCard(
                             device = device,
+                            showDataUsage = (selectedTab == 0),
                             onApplyDownloadLimit = { kbps ->
                                 RootController.saveDeviceDownloadLimit(context, device.mac, kbps)
                                 if (selectedTab == 0 && iface.isNotBlank()) {
@@ -1380,6 +1409,7 @@ fun RouterInAppWebViewTab(
 @Composable
 fun DeviceSlotCard(
     device: ConnectedDevice,
+    showDataUsage: Boolean = false,
     onApplyDownloadLimit: (Int) -> Unit,
     onApplyUploadLimit: (Int) -> Unit,
     onToggleBlock: (Boolean) -> Unit,
@@ -1394,7 +1424,13 @@ fun DeviceSlotCard(
             title = { Text("Set Device Name", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("MAC: ${device.mac}", fontSize = 12.sp, color = Color.Gray)
+                    Text(
+                        text = "MAC: ${device.mac}",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
@@ -1419,26 +1455,46 @@ fun DeviceSlotCard(
             }
         )
     }
+
+    val isDark = MaterialTheme.colorScheme.background == Color(0xFF121212)
+    val pillBg = if (isDark) Color(0xFF263238) else Color(0xFFE0F7FA)
+    val pillFg = if (isDark) Color(0xFF80DEEA) else Color(0xFF006064)
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
             val context = LocalContext.current
+            // Top Row: Device info (weighted, ellipsis-safe) + Active/Blocked Switch (never pushed off-screen)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(
                             text = device.deviceName,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF0277BD),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         IconButton(
                             onClick = { showRenameDialog = true },
@@ -1452,61 +1508,123 @@ fun DeviceSlotCard(
                             )
                         }
                     }
-                    Text(device.ip, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF01579B))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("MAC: ${device.mac}", fontSize = 12.sp, color = Color.Gray)
+                    Text(
+                        text = device.ip,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDark) Color(0xFF81D4FA) else Color(0xFF01579B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "MAC: ${device.mac}",
+                            fontSize = 11.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         IconButton(
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("MAC Address", device.mac))
                                 Toast.makeText(context, "MAC copied: ${device.mac}", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(26.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ContentCopy,
                                 contentDescription = "Copy MAC",
                                 tint = SkyBluePrimary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (device.isBlocked) "Blocked" else "Active", fontSize = 12.sp)
-                    Spacer(Modifier.width(6.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = if (device.isBlocked) "Blocked" else "Active",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (device.isBlocked) Color(0xFFE53935) else Color(0xFF2E7D32),
+                        maxLines = 1
+                    )
                     Switch(
                         checked = device.isBlocked,
                         onCheckedChange = { onToggleBlock(it) }
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = if (device.downloadLimitKbps <= 0) "Download: Unlimited" else "Download: ${device.downloadLimitKbps} kbps",
-                fontSize = 12.sp,
-                color = SkyBluePrimary,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
+
+            // Responsive Stats Pill (auto-fits inside card width on every phone)
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                shape = RoundedCornerShape(8.dp),
+                color = pillBg
             ) {
-                presets.forEach { (kbps, label) ->
-                    FilterChip(
-                        selected = device.downloadLimitKbps == kbps,
-                        onClick = { onApplyDownloadLimit(kbps) },
-                        label = { Text(label, fontSize = 10.sp) }
+                if (showDataUsage) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "⏱ ${RootController.formatDuration(device.connectedSeconds)}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = pillFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "↓ ${RootController.formatBytes(device.downloadedBytes)}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = pillFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "↑ ${RootController.formatBytes(device.uploadedBytes)}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = pillFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "⏱ Connected: ${RootController.formatDuration(device.connectedSeconds)}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pillFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
+
+            // Download Limit Chips (equal-width weighted buttons — never overflow any screen)
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = if (device.uploadLimitKbps <= 0) "Upload: Unlimited" else "Upload: ${device.uploadLimitKbps} kbps",
-                fontSize = 12.sp,
-                color = Color(0xFF00838F),
-                fontWeight = FontWeight.SemiBold
+                text = if (device.downloadLimitKbps <= 0) "Download: Unlimited" else "Download: ${device.downloadLimitKbps} kbps",
+                fontSize = 11.sp,
+                color = SkyBluePrimary,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(4.dp))
             Row(
@@ -1514,11 +1632,73 @@ fun DeviceSlotCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 presets.forEach { (kbps, label) ->
-                    FilterChip(
-                        selected = device.uploadLimitKbps == kbps,
+                    val selected = device.downloadLimitKbps == kbps
+                    Surface(
+                        onClick = { onApplyDownloadLimit(kbps) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) SkyBluePrimary else (if (isDark) Color(0xFF2C2C2C) else Color(0xFFE1F5FE))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else (if (isDark) Color(0xFFECEFF1) else Color(0xFF01579B)),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Upload Limit Chips (equal-width weighted buttons — never overflow any screen)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (device.uploadLimitKbps <= 0) "Upload: Unlimited" else "Upload: ${device.uploadLimitKbps} kbps",
+                fontSize = 11.sp,
+                color = Color(0xFF00838F),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                presets.forEach { (kbps, label) ->
+                    val selected = device.uploadLimitKbps == kbps
+                    Surface(
                         onClick = { onApplyUploadLimit(kbps) },
-                        label = { Text(label, fontSize = 10.sp) }
-                    )
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) Color(0xFF00838F) else (if (isDark) Color(0xFF2C2C2C) else Color(0xFFE0F7FA))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else (if (isDark) Color(0xFFECEFF1) else Color(0xFF006064)),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }

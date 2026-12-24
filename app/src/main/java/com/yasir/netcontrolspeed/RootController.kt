@@ -13,7 +13,10 @@ data class ConnectedDevice(
     val deviceName: String = "Unknown Device",
     val downloadLimitKbps: Int = -1,
     val uploadLimitKbps: Int = -1,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val connectedSeconds: Long = 0L,
+    val downloadedBytes: Long = 0L,
+    val uploadedBytes: Long = 0L
 )
 
 object RootController {
@@ -846,6 +849,88 @@ object RootController {
         } catch (e: Exception) {
             false to (e.message ?: "Invalid backup file")
         }
+    }
+
+
+    private val firstSeenByMac = mutableMapOf<String, Long>()
+
+    fun updateAndGetConnectedSeconds(activeMacs: Set<String>): Map<String, Long> {
+        val now = System.currentTimeMillis()
+        val upperActive = activeMacs.map { it.trim().uppercase() }.toSet()
+        // Remove disconnected devices so timer resets on reconnect
+        firstSeenByMac.keys.retainAll(upperActive)
+        val result = mutableMapOf<String, Long>()
+        for (mac in upperActive) {
+            if (mac.isBlank()) continue
+            val start = firstSeenByMac.getOrPut(mac) { now }
+            result[mac] = ((now - start) / 1000L).coerceAtLeast(0L)
+        }
+        return result
+    }
+
+    fun formatDuration(seconds: Long): String {
+        val s = seconds.coerceAtLeast(0L)
+        val hrs = s / 3600L
+        val mins = (s % 3600L) / 60L
+        val secs = s % 60L
+        return when {
+            hrs > 0L -> String.format("%dh %02dm %02ds", hrs, mins, secs)
+            mins > 0L -> String.format("%dm %02ds", mins, secs)
+            else -> "${secs}s"
+        }
+    }
+
+    fun formatBytes(bytes: Long): String {
+        val b = bytes.coerceAtLeast(0L).toDouble()
+        return when {
+            b >= 1024.0 * 1024.0 * 1024.0 -> String.format("%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+            b >= 1024.0 * 1024.0 -> String.format("%.1f MB", b / (1024.0 * 1024.0))
+            b >= 1024.0 -> String.format("%.0f KB", b / 1024.0)
+            else -> "${bytes.coerceAtLeast(0L)} B"
+        }
+    }
+
+    fun ensureAccountingRules(ips: List<String>) {
+        runSu("iptables -N NCS_ACCT 2>/dev/null || true")
+        val checkJump = runSu("iptables -C FORWARD -j NCS_ACCT 2>/dev/null && echo OK || echo MISSING")
+        if (!checkJump.contains("OK")) {
+            runSu("iptables -I FORWARD 1 -j NCS_ACCT 2>/dev/null || true")
+        }
+        for (ip in ips) {
+            val cleanIp = ip.trim()
+            if (!cleanIp.contains(".")) continue
+            runSu(
+                "iptables -C NCS_ACCT -d $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -d $cleanIp -j RETURN; " +
+                "iptables -C NCS_ACCT -s $cleanIp -j RETURN 2>/dev/null || iptables -A NCS_ACCT -s $cleanIp -j RETURN"
+            )
+        }
+    }
+
+    fun readAccountingBytes(ips: List<String>): Map<String, Pair<Long, Long>> {
+        if (ips.isEmpty()) return emptyMap()
+        ensureAccountingRules(ips)
+        val out = runSu("iptables -L NCS_ACCT -nvx 2>/dev/null")
+        val downMap = mutableMapOf<String, Long>()
+        val upMap = mutableMapOf<String, Long>()
+        for (line in out.lines()) {
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size >= 9) {
+                val bytes = parts[1].toLongOrNull() ?: continue
+                val src = parts[7].trim()
+                val dst = parts[8].trim()
+                if (dst != "0.0.0.0/0" && dst.contains(".")) {
+                    downMap[dst] = (downMap[dst] ?: 0L) + bytes
+                }
+                if (src != "0.0.0.0/0" && src.contains(".")) {
+                    upMap[src] = (upMap[src] ?: 0L) + bytes
+                }
+            }
+        }
+        val result = mutableMapOf<String, Pair<Long, Long>>()
+        for (ip in ips) {
+            result[ip] = (downMap[ip] ?: 0L) to (upMap[ip] ?: 0L)
+        }
+        return result
     }
 
 }
