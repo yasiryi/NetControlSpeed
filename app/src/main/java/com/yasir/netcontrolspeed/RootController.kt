@@ -794,4 +794,48 @@ object RootController {
         }
     }
 
+
+    fun restoreBackupFromJson(context: Context, jsonText: String): Pair<Boolean, String> {
+        return try {
+            if (jsonText.isBlank()) {
+                return false to "Selected file is empty"
+            }
+            val rootObj = org.json.JSONObject(jsonText)
+            val prefsNames = listOf(
+                "blocked_devices_prefs",
+                "custom_device_names_prefs",
+                "device_speed_limits_prefs",
+                "router_creds_prefs"
+            )
+            for (name in prefsNames) {
+                if (!rootObj.has(name)) continue
+                val section = rootObj.getJSONObject(name)
+                val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                val editor = prefs.edit().clear()
+                val keys = section.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = section.get(key)
+                    when (value) {
+                        is org.json.JSONArray -> {
+                            val set = mutableSetOf<String>()
+                            for (i in 0 until value.length()) {
+                                set.add(value.getString(i))
+                            }
+                            editor.putStringSet(key, set)
+                        }
+                        is Int -> editor.putInt(key, value)
+                        is Boolean -> editor.putBoolean(key, value)
+                        is String -> editor.putString(key, value)
+                        is Long -> editor.putLong(key, value)
+                    }
+                }
+                editor.apply()
+            }
+            true to "All settings restored successfully"
+        } catch (e: Exception) {
+            false to (e.message ?: "Invalid backup file")
+        }
+    }
+
 }

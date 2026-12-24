@@ -11,7 +11,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -194,6 +196,34 @@ fun NetControlSpeedScreen() {
     var blockedList by remember { mutableStateOf(RootController.getBlockedDevicesList(context)) }
     var manualMacInput by remember { mutableStateOf("") }
     var manualNameInput by remember { mutableStateOf("") }
+
+    val restoreFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) {
+                    try {
+                        val jsonText = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() } ?: ""
+                        RootController.restoreBackupFromJson(context, jsonText)
+                    } catch (e: Exception) {
+                        false to (e.message ?: "Could not read selected file")
+                    }
+                }
+                if (ok) {
+                    blockedList = RootController.getBlockedDevicesList(context)
+                    refreshDevices(selectedTab)
+                }
+                Toast.makeText(
+                    context,
+                    if (ok) "Restored! All settings applied." else "Error: $msg",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     fun refreshDevices(tab: Int = selectedTab) {
         if (tab == 2) {
@@ -406,20 +436,7 @@ fun NetControlSpeedScreen() {
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        scope.launch {
-                                            val (ok, msg) = withContext(Dispatchers.IO) {
-                                                RootController.restoreBackupFile(context)
-                                            }
-                                            if (ok) {
-                                                blockedList = RootController.getBlockedDevicesList(context)
-                                                refreshDevices(selectedTab)
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                if (ok) "Restored! All settings applied." else "Error: $msg",
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
+                                        restoreFilePickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                     },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(8.dp),
