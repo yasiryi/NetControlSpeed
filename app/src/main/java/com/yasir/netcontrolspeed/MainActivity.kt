@@ -1649,13 +1649,17 @@ fun DeviceSlotCard(
                 }
             }
 
-            // Helper: 1%–100% slider mapped cleanly to kbps (100% = Unlimited / -1, 1%–99% = 50 kbps to 5000 kbps)
-            val maxSpeedKbps = 5000f
+            // Helper: 1%–100% slider strictly capped under 1 Mbps (1024 Kbps)
+            // 100% = Unlimited (-1), 1%–99% = 10 Kbps up to 1014 Kbps (always < 1 Mbps)
+            val maxSpeedKbps = 1024f
             fun kbpsToPercent(kbps: Int): Float {
-                return if (kbps <= 0) 100f else ((kbps / maxSpeedKbps) * 100f).coerceIn(1f, 99f)
+                return if (kbps <= 0 || kbps >= 1024) 100f else ((kbps / maxSpeedKbps) * 100f).coerceIn(1f, 99f)
             }
             fun percentToKbps(percent: Int): Int {
-                return if (percent >= 100) -1 else ((percent / 100f) * maxSpeedKbps).toInt().coerceAtLeast(50)
+                return if (percent >= 100) -1 else ((percent / 100f) * maxSpeedKbps).toInt().coerceIn(10, 1023)
+            }
+            fun formatSpeedLabel(kbps: Int): String {
+                return if (kbps <= 0) "Unlimited" else "$kbps Kbps"
             }
 
             var dlSliderVal by remember(device.mac, device.downloadLimitKbps) {
@@ -1676,7 +1680,7 @@ fun DeviceSlotCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (dlPercent >= 100) "Download: Unlimited" else "Download: ${percentToKbps(dlPercent)} kbps",
+                    text = if (dlPercent >= 100) "Download: Unlimited" else "Download: ${formatSpeedLabel(percentToKbps(dlPercent))}",
                     fontSize = 11.sp,
                     color = SkyBluePrimary,
                     fontWeight = FontWeight.SemiBold,
@@ -1716,7 +1720,7 @@ fun DeviceSlotCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (ulPercent >= 100) "Upload: Unlimited" else "Upload: ${percentToKbps(ulPercent)} kbps",
+                    text = if (ulPercent >= 100) "Upload: Unlimited" else "Upload: ${formatSpeedLabel(percentToKbps(ulPercent))}",
                     fontSize = 11.sp,
                     color = Color(0xFF00838F),
                     fontWeight = FontWeight.SemiBold,
