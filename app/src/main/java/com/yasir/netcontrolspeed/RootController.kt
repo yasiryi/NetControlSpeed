@@ -493,13 +493,14 @@ object RootController {
 
         if (kbps > 0) {
             val ingCheck = runSu("tc qdisc show dev $iface 2>/dev/null")
-            if (!ingCheck.contains("ingress ffff:")) {
+            val isClsact = ingCheck.contains("clsact ffff:")
+            if (!isClsact && !ingCheck.contains("ingress ffff:")) {
                 runSu("tc qdisc add dev $iface handle ffff: ingress 2>/dev/null || true")
             }
             val burst = (kbps / 16).coerceIn(4, 16)
             val kbPerSec = (kbps / 8).coerceAtLeast(2)
             runSu(
-                "tc filter add dev $iface parent ffff: protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1 2>/dev/null || true; " +
+                "tc filter add dev $iface parent ffff: ${if (isClsact) "ingress " else ""}protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1 2>/dev/null || true; " +
                 "iptables -I FORWARD 1 -s $ip -m hashlimit --hashlimit-mode srcip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
             )
         }
