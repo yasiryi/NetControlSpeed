@@ -450,27 +450,37 @@ object RootController {
         val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
         val classIdDown = lastOctet + 10
         val prioDown = lastOctet + 100
+        val prioDown6 = lastOctet + 360
         val hName = "ncs_d_$lastOctet"
+        val hName6 = "ncs_d6_$lastOctet"
 
         val kbPerSec = (kbps / 8).coerceAtLeast(2)
-        // Clean old rules on iptables hashlimit + tc safely
+        // Clean old rules on iptables + ip6tables hashlimit + tc safely
         runSu(
             "iptables -D FORWARD -d $ip -j DROP 2>/dev/null; " +
-            "for line in $(iptables -S FORWARD 2>/dev/null | grep '$hName'); do :; done; " +
             "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -S FORWARD 2>/dev/null | grep '$hName6' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -D FORWARD -d $ip -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
         )
         initTrafficControl(iface)
-        runSu("tc filter del dev $iface protocol ip parent 1:0 prio $prioDown 2>/dev/null")
-        runSu("tc class del dev $iface classid 1:$classIdDown 2>/dev/null")
+        runSu(
+            "tc filter del dev $iface protocol ip parent 1:0 prio $prioDown 2>/dev/null; " +
+            "tc filter del dev $iface protocol ipv6 parent 1:0 prio $prioDown6 2>/dev/null; " +
+            "tc class del dev $iface classid 1:$classIdDown 2>/dev/null"
+        )
 
         if (kbps > 0) {
             val burst = (kbps / 16).coerceIn(4, 16)
-            runSu(
-                "tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k cburst ${burst}k 2>/dev/null || true; " +
-                "tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown 2>/dev/null || true; " +
-                "iptables -I FORWARD 1 -d $ip -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
-            )
+            val v6List = getIpv6NeighborsByIpv4(listOf(ip))[ip].orEmpty()
+            val cmd = StringBuilder()
+            cmd.append("tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k cburst ${burst}k 2>/dev/null || true; ")
+            cmd.append("tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown 2>/dev/null || true; ")
+            cmd.append("iptables -I FORWARD 1 -d $ip -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true; ")
+            for (v6 in v6List) {
+                cmd.append("tc filter add dev $iface protocol ipv6 parent 1:0 prio $prioDown6 u32 match ip6 dst $v6 flowid 1:$classIdDown 2>/dev/null || true; ")
+                cmd.append("ip6tables -I FORWARD 1 -d $v6 -m hashlimit --hashlimit-mode dstip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName6 -j DROP 2>/dev/null || true; ")
+            }
+            runSu(cmd.toString())
         }
     }
 
@@ -481,14 +491,18 @@ object RootController {
         disableTetheringOffload()
         val lastOctet = ip.substringAfterLast(".").toIntOrNull()?.coerceIn(1, 254) ?: return
         val prioUp = lastOctet + 600
+        val prioUp6 = lastOctet + 860
         val hName = "ncs_u_$lastOctet"
+        val hName6 = "ncs_u6_$lastOctet"
 
-        // Clean up any old rules safely
+        // Clean up any old IPv4 + IPv6 rules safely
         runSu(
             "iptables -D FORWARD -s $ip -j DROP 2>/dev/null; " +
             "iptables -S FORWARD 2>/dev/null | grep '$hName' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -S FORWARD 2>/dev/null | grep '$hName6' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "tc filter del dev $iface protocol ip parent 1:0 prio $prioUp 2>/dev/null; " +
-            "tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null"
+            "tc filter del dev $iface protocol ip parent ffff: prio $prioUp 2>/dev/null; " +
+            "tc filter del dev $iface protocol ipv6 parent ffff: prio $prioUp6 2>/dev/null"
         )
 
         if (kbps > 0) {
@@ -499,10 +513,15 @@ object RootController {
             }
             val burst = (kbps / 16).coerceIn(4, 16)
             val kbPerSec = (kbps / 8).coerceAtLeast(2)
-            runSu(
-                "tc filter add dev $iface parent ffff: ${if (isClsact) "ingress " else ""}protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1 2>/dev/null || true; " +
-                "iptables -I FORWARD 1 -s $ip -m hashlimit --hashlimit-mode srcip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true"
-            )
+            val v6List = getIpv6NeighborsByIpv4(listOf(ip))[ip].orEmpty()
+            val cmd = StringBuilder()
+            cmd.append("tc filter add dev $iface parent ffff: ${if (isClsact) "ingress " else ""}protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1 2>/dev/null || true; ")
+            cmd.append("iptables -I FORWARD 1 -s $ip -m hashlimit --hashlimit-mode srcip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName -j DROP 2>/dev/null || true; ")
+            for (v6 in v6List) {
+                cmd.append("tc filter add dev $iface parent ffff: ${if (isClsact) "ingress " else ""}protocol ipv6 prio $prioUp6 u32 match ip6 src $v6 police rate ${kbps}kbit burst ${burst}k drop flowid :1 2>/dev/null || true; ")
+                cmd.append("ip6tables -I FORWARD 1 -s $v6 -m hashlimit --hashlimit-mode srcip --hashlimit-above ${kbPerSec}kb/s --hashlimit-burst ${kbPerSec}kb --hashlimit-name $hName6 -j DROP 2>/dev/null || true; ")
+            }
+            runSu(cmd.toString())
         }
     }
 
@@ -630,7 +649,7 @@ object RootController {
             "iptables -S FORWARD 2>/dev/null | grep -E 'ncs_d_|ncs_u_|--mac-source' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do iptables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
-            "ip6tables -S FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
+            "ip6tables -S FORWARD 2>/dev/null | grep -E 'ncs_d6_|ncs_u6_|--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "ip6tables -t mangle -S PREROUTING 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "ip6tables -S tetherctrl_FORWARD 2>/dev/null | grep -- '--mac-source' | while read -r r; do ip6tables $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
             "iptables -t mangle -S POSTROUTING 2>/dev/null | grep -- ' -j DROP' | while read -r r; do iptables -t mangle $(echo ${'$'}r | sed 's/^-A /-D /') 2>/dev/null; done; " +
