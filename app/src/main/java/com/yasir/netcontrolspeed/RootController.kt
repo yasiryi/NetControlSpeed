@@ -450,8 +450,9 @@ object RootController {
         runSu("tc class del dev $iface classid 1:$classIdDown 2>/dev/null")
 
         if (kbps > 0) {
-            val burst = (kbps / 8).coerceIn(15, 64)
-            runSu("tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k")
+            // Strict per-second cap: tight burst + cburst prevents initial speed spikes above limit
+            val burst = (kbps / 16).coerceIn(4, 16)
+            runSu("tc class add dev $iface parent 1: classid 1:$classIdDown htb rate ${kbps}kbit ceil ${kbps}kbit burst ${burst}k cburst ${burst}k")
             runSu("tc filter add dev $iface protocol ip parent 1:0 prio $prioDown u32 match ip dst $ip flowid 1:$classIdDown")
         }
     }
@@ -474,7 +475,7 @@ object RootController {
             if (!ingCheck.contains("ingress ffff:")) {
                 runSu("tc qdisc add dev $iface handle ffff: ingress 2>/dev/null || true")
             }
-            val burst = (kbps / 8).coerceIn(12, 64)
+            val burst = (kbps / 16).coerceIn(4, 16)
             runSu("tc filter add dev $iface parent ffff: protocol ip prio $prioUp u32 match ip src $ip police rate ${kbps}kbit burst ${burst}k drop flowid :1")
         }
     }

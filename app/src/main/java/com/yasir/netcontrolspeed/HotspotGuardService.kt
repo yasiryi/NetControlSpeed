@@ -3,129 +3,110 @@ package com.yasir.netcontrolspeed
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
 
 class HotspotGuardService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var monitorJob: Job? = null
+    private var guardJob: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Monitoring hotspot limits & blocks"))
-        startMonitoring()
+        startForegroundNotification()
+        startGuardLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        startForegroundNotification()
+        if (guardJob == null || guardJob?.isActive != true) {
+            startGuardLoop()
         }
         return START_STICKY
     }
 
-    private fun startMonitoring() {
-        monitorJob?.cancel()
-        monitorJob = serviceScope.launch {
+    private fun startForegroundNotification() {
+        val channelId = "netcontrol_guard_channel"
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "NetControl Speed Guard",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(channel)
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notification = builder
+            .setContentTitle("Net Control Speed Active")
+            .setContentText("Enforcing Download/Upload limits & blocks in background")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setOngoing(true)
+            .build()
+        startForeground(1001, notification)
+    }
+
+    private fun startGuardLoop() {
+        guardJob = serviceScope.launch {
             while (isActive) {
                 try {
+                    val appPrefs = getSharedPreferences("app_state_prefs", Context.MODE_PRIVATE)
+                    val running = appPrefs.getBoolean("service_running", true)
+                    if (!running) {
+                        delay(3_000L)
+                        continue
+                    }
+
                     val iface = RootController.detectHotspotInterface()
                     if (iface.isNotBlank()) {
-                        val blockedSet = RootController.getBlockedMacs(applicationContext)
+                        RootController.disableTetheringOffload()
+                        val blockedMacs = RootController.getBlockedMacs(this@HotspotGuardService)
                         val devices = RootController.getConnectedDevices(
                             iface = iface,
                             doPingScan = false,
                             excludeGateway = false
                         )
                         for (dev in devices) {
-                            val cleanMac = dev.mac.trim().uppercase()
-                            val cleanIp = dev.ip.trim()
-                            val isBlk = blockedSet.contains(cleanMac) || blockedSet.contains(cleanIp)
+                            val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) ||
+                                blockedMacs.contains(dev.ip.trim())
                             if (isBlk) {
-                                RootController.setDeviceBlocked(cleanIp, cleanMac, true)
+                                RootController.setDeviceBlocked(dev.ip, dev.mac, true)
                             } else {
-                                val savedDown = RootController.getDeviceDownloadLimit(applicationContext, cleanMac)
-                                val savedUp = RootController.getDeviceUploadLimit(applicationContext, cleanMac)
-                                if (savedDown != -1) {
-                                    RootController.setDeviceDownloadLimit(iface, cleanIp, savedDown)
+                                val savedDown = RootController.getDeviceDownloadLimit(this@HotspotGuardService, dev.mac)
+                                val savedUp = RootController.getDeviceUploadLimit(this@HotspotGuardService, dev.mac)
+                                if (savedDown > 0) {
+                                    RootController.setDeviceDownloadLimit(iface, dev.ip, savedDown)
                                 }
-                                if (savedUp != -1) {
-                                    RootController.setDeviceUploadLimit(iface, cleanIp, savedUp)
+                                if (savedUp > 0) {
+                                    RootController.setDeviceUploadLimit(iface, dev.ip, savedUp)
                                 }
                             }
                         }
                     }
                 } catch (_: Exception) {
                 }
-                delay(10_000L)
+                delay(2_500L)
             }
         }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Net Control Speed Background",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps hotspot speed limits and blocks active in background"
-                setShowBadge(false)
-            }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(text: String): Notification {
-        val openIntent = Intent(this, MainActivity::class.java)
-        val pendingOpen = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        return builder
-            .setContentTitle("Net Control Speed Active")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentIntent(pendingOpen)
-            .setOngoing(true)
-            .build()
     }
 
     override fun onDestroy() {
-        monitorJob?.cancel()
+        guardJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
     companion object {
-        private const val CHANNEL_ID = "netcontrol_bg_channel"
-        private const val NOTIFICATION_ID = 1001
-        private const val ACTION_STOP = "com.yasir.netcontrolspeed.STOP_SERVICE"
-
         fun start(context: Context) {
             val intent = Intent(context, HotspotGuardService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -136,10 +117,8 @@ class HotspotGuardService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, HotspotGuardService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            val intent = Intent(context, HotspotGuardService::class.java)
+            context.stopService(intent)
         }
     }
 }
