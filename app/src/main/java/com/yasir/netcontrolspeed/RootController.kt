@@ -295,13 +295,13 @@ object RootController {
     }
 
     // Strict interface isolation: only return devices belonging to the requested iface (Hotspot OR Wi-Fi)
-    fun getConnectedDevices(iface: String, doPingScan: Boolean = true, excludeGateway: Boolean = false): List<ConnectedDevice> {
+    fun getConnectedDevices(iface: String, doPingScan: Boolean = true, excludeGateway: Boolean = false, knownGatewayIp: String = ""): List<ConnectedDevice> {
         if (doPingScan) {
             scanSubnetWithPing(iface)
         }
         val isHotspotIface = iface != "wlan0" && !iface.equals("eth0", ignoreCase = true)
         val subnetPrefix = getInterfaceSubnetPrefix(iface)
-        val gatewayIp = getGatewayIp(iface)
+        val gatewayIp = knownGatewayIp.ifBlank { getGatewayIp(iface) }.trim()
         val seen = mutableSetOf<String>()
         val namesByIp = mutableMapOf<String, String>()
         val devices = mutableListOf<ConnectedDevice>()
@@ -316,8 +316,9 @@ object RootController {
                 return
             }
             // Exclude the hotspot host phone / router gateway from the client list when requested
-            if (excludeGateway && gatewayIp.isNotBlank() && cleanIp == gatewayIp) {
-                return
+            if (excludeGateway) {
+                if (gatewayIp.isNotBlank() && cleanIp == gatewayIp) return
+                if (subnetPrefix.isNotBlank() && cleanIp == "$subnetPrefix.1") return
             }
 
             if (cleanName.isNotBlank() && cleanName != "*" && !cleanName.equals("unknown", ignoreCase = true)) {

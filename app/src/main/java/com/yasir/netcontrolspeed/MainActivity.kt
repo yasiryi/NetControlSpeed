@@ -220,9 +220,18 @@ fun NetControlSpeedScreen() {
                 if (tab == 0 && detected.isBlank()) {
                     Triple("", "", emptyList())
                 } else {
-                    val gw = if (tab == 1) RootController.getGatewayIp(detected) else ""
+                    val gw = if (tab == 1) {
+                        RootController.getGatewayIp(detected).ifBlank {
+                            RootController.detectRouterGatewayNoRoot(context)
+                        }
+                    } else ""
                     val blockedMacs = RootController.getBlockedMacs(context)
-                    val list = RootController.getConnectedDevices(detected, doPingScan = true, excludeGateway = (tab == 1)).map { dev ->
+                    val list = RootController.getConnectedDevices(
+                        iface = detected,
+                        doPingScan = true,
+                        excludeGateway = (tab == 1),
+                        knownGatewayIp = gw
+                    ).map { dev ->
                         val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) || blockedMacs.contains(dev.ip.trim())
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)
@@ -271,7 +280,68 @@ fun NetControlSpeedScreen() {
     LaunchedEffect(Unit) {
         HotspotGuardService.start(context)
     }
-    LaunchedEffect(selectedTab) { refreshDevices(selectedTab) }
+    LaunchedEffect(selectedTab) {
+        refreshDevices(selectedTab)
+        if (selectedTab == 0 || selectedTab == 1) {
+            while (true) {
+                delay(10_000L)
+                if (!isScanning) {
+                    val result = withContext(Dispatchers.IO) {
+                        val detected = if (selectedTab == 0) {
+                            RootController.detectHotspotInterface()
+                        } else {
+                            RootController.detectWifiInterface()
+                        }
+                        if (selectedTab == 0 && detected.isBlank()) {
+                            Triple("", "", emptyList())
+                        } else {
+                            val gw = if (selectedTab == 1) {
+                                RootController.getGatewayIp(detected).ifBlank {
+                                    RootController.detectRouterGatewayNoRoot(context)
+                                }
+                            } else ""
+                            val blockedMacs = RootController.getBlockedMacs(context)
+                            val list = RootController.getConnectedDevices(
+                                iface = detected,
+                                doPingScan = false,
+                                excludeGateway = (selectedTab == 1),
+                                knownGatewayIp = gw
+                            ).map { dev ->
+                                val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) || blockedMacs.contains(dev.ip.trim())
+                                val savedDown = RootController.getDeviceDownloadLimit(context, dev.mac)
+                                val savedUp = RootController.getDeviceUploadLimit(context, dev.mac)
+                                val customName = RootController.getCustomDeviceName(context, dev.mac)
+                                val displayName = if (customName.isNotBlank()) customName else dev.deviceName
+                                dev.copy(
+                                    deviceName = displayName,
+                                    downloadLimitKbps = savedDown,
+                                    uploadLimitKbps = savedUp,
+                                    isBlocked = isBlk
+                                )
+                            }
+                            Triple(detected, gw, list)
+                        }
+                    }
+                    if (!isScanning) {
+                        iface = result.first
+                        gatewayIp = result.second
+                        devices = result.third
+                        connectionType = if (selectedTab == 1) {
+                            RootController.detectConnectionType(result.second, result.third)
+                        } else ""
+                        statusText = if (selectedTab == 0 && result.first.isBlank()) {
+                            "Hotspot is OFF (No active hotspot interface)"
+                        } else if (result.third.isEmpty()) {
+                            "No devices found ($iface)"
+                        } else {
+                            val modeLabel = if (selectedTab == 0) "Hotspot" else "Wi-Fi"
+                            "${result.third.size} $modeLabel devices ($iface)"
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (showBlockedDialog) {
         AlertDialog(
