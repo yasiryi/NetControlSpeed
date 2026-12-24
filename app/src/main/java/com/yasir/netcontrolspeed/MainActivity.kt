@@ -333,7 +333,7 @@ fun NetControlSpeedScreen() {
                             val blockedMacs = RootController.getBlockedMacs(context)
                             val list = RootController.getConnectedDevices(
                                 iface = detected,
-                                doPingScan = false,
+                                doPingScan = true,
                                 excludeGateway = (selectedTab == 1),
                                 knownGatewayIp = gw
                             ).map { dev ->
