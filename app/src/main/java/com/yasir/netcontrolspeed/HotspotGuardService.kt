@@ -92,8 +92,8 @@ class HotspotGuardService : Service() {
                             val masterUp = RootController.getMasterUploadLimit(this@HotspotGuardService)
                             val savedDown = RootController.getDeviceDownloadLimit(this@HotspotGuardService, dev.mac)
                             val savedUp = RootController.getDeviceUploadLimit(this@HotspotGuardService, dev.mac)
-                            val effectiveDown = if (savedDown != -1) savedDown else masterDown
-                            val effectiveUp = if (savedUp != -1) savedUp else masterUp
+                            val effectiveDown = if (savedDown != 0) savedDown else masterDown
+                            val effectiveUp = if (savedUp != 0) savedUp else masterUp
                             val signature = "${dev.ip}|$isBlk|$effectiveDown|$effectiveUp"
 
                             // Only re-apply rules when a device is new, reconnected, or its settings changed

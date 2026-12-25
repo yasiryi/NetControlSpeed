@@ -284,8 +284,8 @@ fun NetControlSpeedScreen(
                         val mUp = RootController.getMasterUploadLimit(context)
                         val rawDown = RootController.getDeviceDownloadLimit(context, dev.mac)
                         val rawUp = RootController.getDeviceUploadLimit(context, dev.mac)
-                        val savedDown = if (rawDown != -1) rawDown else mDown
-                        val savedUp = if (rawUp != -1) rawUp else mUp
+                        val savedDown = if (rawDown != 0) rawDown else mDown
+                        val savedUp = if (rawUp != 0) rawUp else mUp
                         if (tab == 0 && !isBlk) {
                             if (savedDown != -1) RootController.setDeviceDownloadLimit(detected, dev.ip, savedDown)
                             if (savedUp != -1) RootController.setDeviceUploadLimit(detected, dev.ip, savedUp)
@@ -436,8 +436,8 @@ fun NetControlSpeedScreen(
                                 val mUp = RootController.getMasterUploadLimit(context)
                                 val rawDown = RootController.getDeviceDownloadLimit(context, dev.mac)
                                 val rawUp = RootController.getDeviceUploadLimit(context, dev.mac)
-                                val savedDown = if (rawDown != -1) rawDown else mDown
-                                val savedUp = if (rawUp != -1) rawUp else mUp
+                                val savedDown = if (rawDown != 0) rawDown else mDown
+                                val savedUp = if (rawUp != 0) rawUp else mUp
                                 val customName = RootController.getCustomDeviceName(context, dev.mac)
                                 val displayName = if (customName.isNotBlank()) customName else dev.deviceName
                                 val (downBytes, upBytes) = usageMap[dev.ip] ?: (0L to 0L)

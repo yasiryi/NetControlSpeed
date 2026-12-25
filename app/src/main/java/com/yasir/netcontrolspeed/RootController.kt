@@ -767,38 +767,31 @@ object RootController {
     }
 
 
+    // 0 = not set (inherit Master limit), -1 = explicit Unlimited override, >0 = explicit Kbps override
     fun saveDeviceDownloadLimit(context: Context, mac: String, kbps: Int) {
         val cleanMac = mac.trim().uppercase()
         if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
         val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
-        if (kbps == -1) {
-            prefs.edit().remove("down_$cleanMac").apply()
-        } else {
-            prefs.edit().putInt("down_$cleanMac", kbps).apply()
-        }
+        prefs.edit().putInt("down_$cleanMac", kbps).apply()
     }
 
     fun getDeviceDownloadLimit(context: Context, mac: String): Int {
         val cleanMac = mac.trim().uppercase()
         val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
-        val v = prefs.getInt("down_$cleanMac", -1); return if (v == 0) -1 else v
+        return prefs.getInt("down_$cleanMac", 0)
     }
 
     fun saveDeviceUploadLimit(context: Context, mac: String, kbps: Int) {
         val cleanMac = mac.trim().uppercase()
         if (!cleanMac.contains(":") && !cleanMac.contains(".")) return
         val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
-        if (kbps == -1) {
-            prefs.edit().remove("up_$cleanMac").apply()
-        } else {
-            prefs.edit().putInt("up_$cleanMac", kbps).apply()
-        }
+        prefs.edit().putInt("up_$cleanMac", kbps).apply()
     }
 
     fun getDeviceUploadLimit(context: Context, mac: String): Int {
         val cleanMac = mac.trim().uppercase()
         val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
-        val v = prefs.getInt("up_$cleanMac", -1); return if (v == 0) -1 else v
+        return prefs.getInt("up_$cleanMac", 0)
     }
 
 
