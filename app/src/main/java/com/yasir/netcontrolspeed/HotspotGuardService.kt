@@ -88,21 +88,21 @@ class HotspotGuardService : Service() {
                             val macKey = dev.mac.trim().uppercase()
                             activeKeys.add(macKey)
                             val isBlk = blockedMacs.contains(macKey) || blockedMacs.contains(dev.ip.trim())
+                            val masterDown = RootController.getMasterDownloadLimit(this@HotspotGuardService)
+                            val masterUp = RootController.getMasterUploadLimit(this@HotspotGuardService)
                             val savedDown = RootController.getDeviceDownloadLimit(this@HotspotGuardService, dev.mac)
                             val savedUp = RootController.getDeviceUploadLimit(this@HotspotGuardService, dev.mac)
-                            val signature = "${dev.ip}|$isBlk|$savedDown|$savedUp"
+                            val effectiveDown = if (savedDown != -1) savedDown else masterDown
+                            val effectiveUp = if (savedUp != -1) savedUp else masterUp
+                            val signature = "${dev.ip}|$isBlk|$effectiveDown|$effectiveUp"
 
-                            // Only re-apply rules when a device is new or its settings actually changed (prevents speed jitter & saves battery)
+                            // Only re-apply rules when a device is new, reconnected, or its settings changed
                             if (appliedState[macKey] != signature) {
                                 if (isBlk) {
                                     RootController.setDeviceBlocked(dev.ip, dev.mac, true)
                                 } else {
-                                    if (savedDown > 0) {
-                                        RootController.setDeviceDownloadLimit(iface, dev.ip, savedDown)
-                                    }
-                                    if (savedUp > 0) {
-                                        RootController.setDeviceUploadLimit(iface, dev.ip, savedUp)
-                                    }
+                                    RootController.setDeviceDownloadLimit(iface, dev.ip, effectiveDown)
+                                    RootController.setDeviceUploadLimit(iface, dev.ip, effectiveUp)
                                 }
                                 appliedState[macKey] = signature
                             }

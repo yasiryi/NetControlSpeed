@@ -228,6 +228,8 @@ fun NetControlSpeedScreen(
     var isServiceRunning by remember { mutableStateOf(appPrefs.getBoolean("service_running", true)) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var blockedList by remember { mutableStateOf(RootController.getBlockedDevicesList(context)) }
+    var masterDownKbps by remember { mutableStateOf(RootController.getMasterDownloadLimit(context)) }
+    var masterUpKbps by remember { mutableStateOf(RootController.getMasterUploadLimit(context)) }
     var savedNamesList by remember { mutableStateOf(RootController.getAllCustomDeviceNames(context)) }
     var manualMacInput by remember { mutableStateOf("") }
     var manualNameInput by remember { mutableStateOf("") }
@@ -278,8 +280,12 @@ fun NetControlSpeedScreen(
                         if (isBlk) {
                             RootController.setDeviceBlocked(dev.ip, dev.mac, true)
                         }
-                        val savedDown = RootController.getDeviceDownloadLimit(context, dev.mac)
-                        val savedUp = RootController.getDeviceUploadLimit(context, dev.mac)
+                        val mDown = RootController.getMasterDownloadLimit(context)
+                        val mUp = RootController.getMasterUploadLimit(context)
+                        val rawDown = RootController.getDeviceDownloadLimit(context, dev.mac)
+                        val rawUp = RootController.getDeviceUploadLimit(context, dev.mac)
+                        val savedDown = if (rawDown != -1) rawDown else mDown
+                        val savedUp = if (rawUp != -1) rawUp else mUp
                         if (tab == 0 && !isBlk) {
                             if (savedDown != -1) RootController.setDeviceDownloadLimit(detected, dev.ip, savedDown)
                             if (savedUp != -1) RootController.setDeviceUploadLimit(detected, dev.ip, savedUp)
@@ -426,8 +432,12 @@ fun NetControlSpeedScreen(
                             val usageMap = if (selectedTab == 0) RootController.readAccountingBytes(rawList.map { it.ip }) else emptyMap()
                             val list = rawList.map { dev ->
                                 val isBlk = blockedMacs.contains(dev.mac.trim().uppercase()) || blockedMacs.contains(dev.ip.trim())
-                                val savedDown = RootController.getDeviceDownloadLimit(context, dev.mac)
-                                val savedUp = RootController.getDeviceUploadLimit(context, dev.mac)
+                                val mDown = RootController.getMasterDownloadLimit(context)
+                                val mUp = RootController.getMasterUploadLimit(context)
+                                val rawDown = RootController.getDeviceDownloadLimit(context, dev.mac)
+                                val rawUp = RootController.getDeviceUploadLimit(context, dev.mac)
+                                val savedDown = if (rawDown != -1) rawDown else mDown
+                                val savedUp = if (rawUp != -1) rawUp else mUp
                                 val customName = RootController.getCustomDeviceName(context, dev.mac)
                                 val displayName = if (customName.isNotBlank()) customName else dev.deviceName
                                 val (downBytes, upBytes) = usageMap[dev.ip] ?: (0L to 0L)
@@ -498,6 +508,8 @@ fun NetControlSpeedScreen(
                                 val toClear = blockedList
                                 RootController.clearAllBlockedMacs(context)
                                 RootController.clearAllSpeedLimits(context)
+                                masterDownKbps = -1
+                                masterUpKbps = -1
                                 HotspotGuardService.stop(context)
                                 scope.launch(Dispatchers.IO) {
                                     if (iface.isNotBlank()) {
@@ -1157,6 +1169,53 @@ fun NetControlSpeedScreen(
                         }
                     }
                 }
+                if (selectedTab == 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    MasterSpeedControlCard(
+                        masterDownKbps = masterDownKbps,
+                        masterUpKbps = masterUpKbps,
+                        onApplyMasterDownload = { kbps ->
+                            masterDownKbps = kbps
+                            RootController.saveMasterDownloadLimit(context, kbps)
+                            val curDevices = devices
+                            val limitPrefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+                            val editor = limitPrefs.edit()
+                            limitPrefs.all.keys.filter { it.startsWith("down_") }.forEach { editor.remove(it) }
+                            editor.apply()
+                            curDevices.forEach { dev ->
+                                RootController.saveDeviceDownloadLimit(context, dev.mac, kbps)
+                            }
+                            if (iface.isNotBlank()) {
+                                scope.launch(Dispatchers.IO) {
+                                    curDevices.filter { !it.isBlocked }.forEach { dev ->
+                                        RootController.setDeviceDownloadLimit(iface, dev.ip, kbps)
+                                    }
+                                }
+                            }
+                            devices = curDevices.map { it.copy(downloadLimitKbps = kbps) }
+                        },
+                        onApplyMasterUpload = { kbps ->
+                            masterUpKbps = kbps
+                            RootController.saveMasterUploadLimit(context, kbps)
+                            val curDevices = devices
+                            val limitPrefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+                            val editor = limitPrefs.edit()
+                            limitPrefs.all.keys.filter { it.startsWith("up_") }.forEach { editor.remove(it) }
+                            editor.apply()
+                            curDevices.forEach { dev ->
+                                RootController.saveDeviceUploadLimit(context, dev.mac, kbps)
+                            }
+                            if (iface.isNotBlank()) {
+                                scope.launch(Dispatchers.IO) {
+                                    curDevices.filter { !it.isBlocked }.forEach { dev ->
+                                        RootController.setDeviceUploadLimit(iface, dev.ip, kbps)
+                                    }
+                                }
+                            }
+                            devices = curDevices.map { it.copy(uploadLimitKbps = kbps) }
+                        }
+                    )
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(devices) { index, device ->
@@ -1689,10 +1748,12 @@ fun DeviceSlotCard(
             // 100% = Unlimited (-1), 1%–99% = 10 Kbps up to 1014 Kbps (always < 1 Mbps)
             val maxSpeedKbps = 1024f
             fun kbpsToPercent(kbps: Int): Float {
-                return if (kbps <= 0 || kbps >= 1024) 100f else ((kbps / maxSpeedKbps) * 100f).coerceIn(1f, 99f)
+                if (kbps <= 0 || kbps >= 1024) return 100f
+                val raw = ((kbps / maxSpeedKbps) * 100f).coerceIn(2f, 98f)
+                return ((raw / 2f).toInt() * 2).coerceIn(2, 98).toFloat()
             }
             fun percentToKbps(percent: Int): Int {
-                return if (percent >= 100) -1 else ((percent / 100f) * maxSpeedKbps).toInt().coerceIn(10, 1023)
+                return if (percent >= 100) -1 else ((percent / 100f) * maxSpeedKbps).toInt().coerceIn(20, 1023)
             }
             fun formatSpeedLabel(kbps: Int): String {
                 return if (kbps <= 0) "Unlimited" else "$kbps Kbps"
@@ -1798,6 +1859,133 @@ fun DeviceSlotCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(28.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color(0xFF00838F),
+                    activeTrackColor = Color(0xFF00838F),
+                    inactiveTrackColor = if (isDark) Color(0xFF37474F) else Color(0xFFE0F7FA)
+                )
+            )
+        }
+    }
+}
+
+
+@Composable
+fun MasterSpeedControlCard(
+    masterDownKbps: Int,
+    masterUpKbps: Int,
+    onApplyMasterDownload: (Int) -> Unit,
+    onApplyMasterUpload: (Int) -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.background == Color(0xFF121212)
+    val haptic = LocalHapticFeedback.current
+    val maxSpeedKbps = 1024f
+    fun kbpsToPercent(kbps: Int): Float {
+        return if (kbps <= 0 || kbps >= 1024) 100f else ((kbps / maxSpeedKbps) * 100f).coerceIn(2f, 98f)
+    }
+    fun percentToKbps(percent: Int): Int {
+        return if (percent >= 100) -1 else ((percent / 100f) * maxSpeedKbps).toInt().coerceIn(20, 1023)
+    }
+    fun formatSpeedLabel(kbps: Int): String {
+        return if (kbps <= 0) "Unlimited" else "$kbps Kbps"
+    }
+
+    var dlVal by remember(masterDownKbps) { mutableStateOf(kbpsToPercent(masterDownKbps)) }
+    var ulVal by remember(masterUpKbps) { mutableStateOf(kbpsToPercent(masterUpKbps)) }
+    val dlPercent = ((dlVal / 2f).toInt() * 2).coerceIn(2, 100)
+    val ulPercent = ((ulVal / 2f).toInt() * 2).coerceIn(2, 100)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Text(
+                text = "Master Speed Control (All Devices)",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isDark) Color(0xFF81D4FA) else Color(0xFF01579B)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (dlPercent >= 100) "All Download: Unlimited" else "All Download: ${formatSpeedLabel(percentToKbps(dlPercent))}",
+                    fontSize = 11.sp,
+                    color = SkyBluePrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "$dlPercent%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkyBluePrimary
+                )
+            }
+            Slider(
+                value = dlVal,
+                onValueChange = { raw ->
+                    val snapped = ((raw / 2f).toInt() * 2).coerceIn(2, 100).toFloat()
+                    if (snapped != dlVal) {
+                        dlVal = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
+                onValueChangeFinished = {
+                    val p = ((dlVal / 2f).toInt() * 2).coerceIn(2, 100)
+                    dlVal = p.toFloat()
+                    onApplyMasterDownload(percentToKbps(p))
+                },
+                valueRange = 2f..100f,
+                steps = 48,
+                modifier = Modifier.fillMaxWidth().height(28.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = SkyBluePrimary,
+                    activeTrackColor = SkyBluePrimary,
+                    inactiveTrackColor = if (isDark) Color(0xFF37474F) else Color(0xFFE1F5FE)
+                )
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (ulPercent >= 100) "All Upload: Unlimited" else "All Upload: ${formatSpeedLabel(percentToKbps(ulPercent))}",
+                    fontSize = 11.sp,
+                    color = Color(0xFF00838F),
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "$ulPercent%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF00838F)
+                )
+            }
+            Slider(
+                value = ulVal,
+                onValueChange = { raw ->
+                    val snapped = ((raw / 2f).toInt() * 2).coerceIn(2, 100).toFloat()
+                    if (snapped != ulVal) {
+                        ulVal = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
+                onValueChangeFinished = {
+                    val p = ((ulVal / 2f).toInt() * 2).coerceIn(2, 100)
+                    ulVal = p.toFloat()
+                    onApplyMasterUpload(percentToKbps(p))
+                },
+                valueRange = 2f..100f,
+                steps = 48,
+                modifier = Modifier.fillMaxWidth().height(28.dp),
                 colors = SliderDefaults.colors(
                     thumbColor = Color(0xFF00838F),
                     activeTrackColor = Color(0xFF00838F),

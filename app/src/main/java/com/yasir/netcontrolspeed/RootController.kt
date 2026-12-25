@@ -801,6 +801,31 @@ object RootController {
         val v = prefs.getInt("up_$cleanMac", -1); return if (v == 0) -1 else v
     }
 
+
+    fun saveMasterDownloadLimit(context: Context, kbps: Int) {
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        if (kbps == -1) prefs.edit().remove("master_down").apply()
+        else prefs.edit().putInt("master_down", kbps).apply()
+    }
+
+    fun getMasterDownloadLimit(context: Context): Int {
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        val v = prefs.getInt("master_down", -1)
+        return if (v == 0) -1 else v
+    }
+
+    fun saveMasterUploadLimit(context: Context, kbps: Int) {
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        if (kbps == -1) prefs.edit().remove("master_up").apply()
+        else prefs.edit().putInt("master_up", kbps).apply()
+    }
+
+    fun getMasterUploadLimit(context: Context): Int {
+        val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
+        val v = prefs.getInt("master_up", -1)
+        return if (v == 0) -1 else v
+    }
+
     fun clearAllSpeedLimits(context: Context) {
         val prefs = context.getSharedPreferences("device_speed_limits_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().apply()
